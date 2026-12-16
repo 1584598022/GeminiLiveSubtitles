@@ -357,14 +357,16 @@ public sealed class GeminiLiveClient : IDisposable
         _ => "cmn-CN"
     };
 
+    // NOTE: gemini-4-live-translate strictly requires this concise English directive;
+    // verbose or non-English instructions cause non-English speech (e.g. Japanese) to fall back to English!
     private static string BuildSystemPrompt(string targetLang) => targetLang switch
     {
-        "简体中文" => "Simultaneous movie subtitle interpreter: translate all speech into natural, fluent Simplified Chinese (zh-CN), keeping technical terms accurate and dropping fillers. Output ONLY Simplified Chinese, never English.",
-        "繁體中文" => "Simultaneous movie subtitle interpreter: translate all speech into natural, fluent Traditional Chinese (zh-TW), keeping technical terms accurate and dropping fillers. Output ONLY Traditional Chinese, never English.",
-        "日本語" => "Simultaneous movie subtitle interpreter: translate all speech into natural, fluent Japanese (ja-JP), keeping technical terms accurate and dropping fillers. Output ONLY Japanese, never English.",
-        "한국어" => "Simultaneous movie subtitle interpreter: translate all speech into natural, fluent Korean (ko-KR), keeping technical terms accurate and dropping fillers. Output ONLY Korean, never English.",
-        "English" => "Simultaneous movie subtitle interpreter: translate all speech into natural, fluent English (en-US), keeping technical terms accurate and dropping fillers. Output ONLY English.",
-        _ => $"Simultaneous movie subtitle interpreter: translate all speech into natural, fluent {targetLang}. Output ONLY {targetLang}."
+        "简体中文" => "Translate all speech directly into Simplified Chinese (zh-CN). Output ONLY Simplified Chinese, never English.",
+        "繁體中文" => "Translate all speech directly into Traditional Chinese (zh-TW). Output ONLY Traditional Chinese, never English.",
+        "日本語" => "Translate all speech directly into Japanese (ja-JP). Output ONLY Japanese, never English.",
+        "한국어" => "Translate all speech directly into Korean (ko-KR). Output ONLY Korean, never English.",
+        "English" => "Translate all speech directly into English (en-US). Output ONLY English.",
+        _ => $"Translate all speech directly into {targetLang}. Output ONLY {targetLang}."
     };
 
     private async Task ReceiveLoopAsync(long gen, AppConfig cfg, ClientWebSocket ws, CancellationToken ct)
