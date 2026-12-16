@@ -19,6 +19,7 @@ public partial class SettingsWindow : Window
 
         ApiKeyBox.Password = _config.ApiKey;
         ProxyBox.Text = _config.ProxyUrl;
+        TextModelBox.Text = string.IsNullOrWhiteSpace(_config.TextTranslateModel) ? "gemini-2.5-flash-lite" : _config.TextTranslateModel;
         ModelBox.Text = _config.Model;
         FontSizeSlider.Value = Math.Clamp(_config.FontSize, 14, 38);
         OpacitySlider.Value = Math.Clamp(_config.BackgroundOpacity, 0.0, 0.9);
@@ -88,6 +89,7 @@ public partial class SettingsWindow : Window
     {
         _config.ApiKey = ApiKeyBox.Password.Trim();
         _config.ProxyUrl = ProxyBox.Text.Trim();
+        _config.TextTranslateModel = string.IsNullOrWhiteSpace(TextModelBox.Text) ? "gemini-2.5-flash-lite" : TextModelBox.Text.Trim();
         _config.Model = string.IsNullOrWhiteSpace(ModelBox.Text) ? "gemini-4-live-translate" : ModelBox.Text.Trim();
         _config.FontSize = FontSizeSlider.Value;
         _config.BackgroundOpacity = OpacitySlider.Value;

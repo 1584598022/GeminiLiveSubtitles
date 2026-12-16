@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private readonly AppConfig _config;
     private readonly AudioCaptureService _audio = new();
     private readonly GeminiLiveClient _gemini = new();
+    private readonly TextTranslatorService _textTranslator = new();
     private readonly DispatcherTimer _hideTimer;
 
     private readonly StringBuilder _currentInput = new();
@@ -89,9 +90,10 @@ public partial class MainWindow : Window
         {
             Dispatcher.BeginInvoke(() =>
             {
+                string modeLabel = _config.TranslateMode == "dual" ? "混说" : "同传";
                 string shortMsg = state switch
                 {
-                    "connected" => $"监听中 · {_config.TargetLanguage}",
+                    "connected" => $"{modeLabel} · {_config.TargetLanguage}",
                     "connecting" => "连接中...",
                     "stopped" => "已暂停",
                     _ => msg
@@ -109,6 +111,20 @@ public partial class MainWindow : Window
                 string cleaned = CleanControlTokens(delta);
                 if (string.IsNullOrEmpty(cleaned)) return;
 
+                if (_config.TranslateMode == "dual")
+                {
+                    if (_currentInput.Length > 0 && !char.IsWhiteSpace(_currentInput[^1]) && !char.IsWhiteSpace(cleaned[0]))
+                        _currentInput.Append(' ');
+                    _currentInput.Append(cleaned);
+                    if (_currentInput.Length > 1200)
+                        _currentInput.Remove(0, _currentInput.Length - 800);
+                    RenderOriginalSubtitle();
+
+                    // Enqueue accurate mixed-language segment to fast LLM text translator
+                    _textTranslator.Enqueue(cleaned);
+                    return;
+                }
+
                 if (_turnEnded && _currentInput.Length > 0 && !char.IsWhiteSpace(_currentInput[^1]) && !char.IsWhiteSpace(cleaned[0]))
                     _currentInput.Append(' ');
                 _turnEnded = false;
@@ -121,10 +137,32 @@ public partial class MainWindow : Window
             });
         };
 
+        _textTranslator.TranslationReady += translated =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_config.TranslateMode != "dual" || !_isRunning) return;
+                if (_currentOutput.Length > 0 && !char.IsWhiteSpace(_currentOutput[^1]) && !char.IsWhiteSpace(translated[0]))
+                    _currentOutput.Append(' ');
+                _currentOutput.Append(translated);
+
+                if (_currentOutput.Length > 1000)
+                    _currentOutput.Remove(0, _currentOutput.Length - 600);
+
+                RenderTranslatedSubtitle();
+            });
+        };
+
+        _textTranslator.ErrorOccurred += err =>
+        {
+            Dispatcher.BeginInvoke(() => SetStatus("error", err));
+        };
+
         _gemini.OutputTranslationDelta += delta =>
         {
             Dispatcher.BeginInvoke(() =>
             {
+                if (_config.TranslateMode == "dual") return;
                 string cleaned = CleanControlTokens(delta);
                 if (string.IsNullOrEmpty(cleaned)) return;
 
@@ -321,6 +359,7 @@ public partial class MainWindow : Window
         OriginalText.Foreground = ParseBrushOrDefault(_config.OriginalColor, Color.FromRgb(0xF0, 0xF2, 0xF5));
         OriginalText.Visibility = _config.ShowOriginal ? Visibility.Visible : Visibility.Collapsed;
         BilingualBtn.Content = _config.ShowOriginal ? "双语" : "单语";
+        ModeBtn.Content = _config.TranslateMode == "dual" ? "混说" : "同传";
         AudioSourceBtn.Content = _config.AudioSource == "both" ? "系统+麦" : "系统";
         LangBtn.Content = $"{_config.TargetLanguage} ▾";
 
@@ -375,6 +414,10 @@ public partial class MainWindow : Window
         _turnEnded = true;
 
         _audio.Start(includeMic: _config.AudioSource == "both");
+        if (_config.TranslateMode == "dual")
+            _textTranslator.Start(_config);
+        else
+            _textTranslator.Stop();
         await _gemini.StartAsync(_config);
     }
 
@@ -384,6 +427,7 @@ public partial class MainWindow : Window
         StartStopBtn.Content = "开始";
 
         _audio.Stop();
+        _textTranslator.Stop();
         await _gemini.StopAsync();
     }
 
@@ -426,6 +470,15 @@ public partial class MainWindow : Window
     {
         if (!IsMouseOver)
             _hideTimer.Start();
+    }
+
+    private async void ModeBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _config.TranslateMode = _config.TranslateMode == "dual" ? "live" : "dual";
+        _config.Save();
+        ModeBtn.Content = _config.TranslateMode == "dual" ? "混说" : "同传";
+        if (_isRunning)
+            await StartTranslationAsync();
     }
 
     private void AudioSourceBtn_Click(object sender, RoutedEventArgs e)
@@ -505,6 +558,7 @@ public partial class MainWindow : Window
         _config.Save();
 
         _audio.Dispose();
+        _textTranslator.Dispose();
         _gemini.Dispose();
     }
 }

@@ -79,6 +79,7 @@
                         </Border>
                     </Popup>
 
+                    <Button x:Name="ModeBtn" Content="混说" ToolTip="切换模式：混说（双管道多语混说精准） / 同传（单管道1秒极速滚动）" Style="{StaticResource MinimalBtn}" Click="ModeBtn_Click"/>
                     <Button x:Name="AudioSourceBtn" Content="系统" ToolTip="切换音源：仅系统声音 / 系统+麦克风" Style="{StaticResource MinimalBtn}" Click="AudioSourceBtn_Click"/>
                     <Button x:Name="BilingualBtn" Content="双语" ToolTip="切换显示：双语 / 仅译文" Style="{StaticResource MinimalBtn}" Click="BilingualBtn_Click"/>
                     <Button x:Name="ShieldBtn" Content="隐身" ToolTip="屏幕共享防捕获开关" Style="{StaticResource MinimalBtn}" Click="ShieldBtn_Click"/>

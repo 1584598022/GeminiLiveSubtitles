@@ -44,6 +44,9 @@ public sealed class GeminiLiveClient : IDisposable
     {
         ApiKey = src.ApiKey,
         ProxyUrl = src.ProxyUrl,
+        TranslateMode = src.TranslateMode,
+        TranscribeModel = src.TranscribeModel,
+        TextTranslateModel = src.TextTranslateModel,
         Model = src.Model,
         TargetLanguage = src.TargetLanguage,
         AudioSource = src.AudioSource,
@@ -126,40 +129,76 @@ public sealed class GeminiLiveClient : IDisposable
 
         _activeWs = ws;
 
-        string modelName = cfg.Model.Trim();
-        if (!modelName.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
-            modelName = "models/" + modelName;
+        bool isDualMode = string.Equals(cfg.TranslateMode, "dual", StringComparison.OrdinalIgnoreCase);
+        string rawModel = isDualMode
+            ? (string.IsNullOrWhiteSpace(cfg.TranscribeModel) ? "gemini-transcribe-live-1" : cfg.TranscribeModel.Trim())
+            : (string.IsNullOrWhiteSpace(cfg.Model) ? "gemini-4-live-translate" : cfg.Model.Trim());
+        string modelName = rawModel.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+            ? rawModel
+            : "models/" + rawModel;
 
-        string targetLang = string.IsNullOrWhiteSpace(cfg.TargetLanguage) ? "简体中文" : cfg.TargetLanguage;
-        string systemPrompt = BuildSystemPrompt(targetLang);
-        string speechLangCode = MapSpeechLanguageCode(targetLang);
-
-        var setupObj = new Dictionary<string, object>
+        Dictionary<string, object> setupObj;
+        if (isDualMode)
         {
-            ["model"] = modelName,
-            ["generationConfig"] = new Dictionary<string, object>
+            setupObj = new Dictionary<string, object>
             {
-                ["responseModalities"] = new[] { "AUDIO" },
-                ["temperature"] = 0.2,
-                ["speechConfig"] = new Dictionary<string, object>
+                ["model"] = modelName,
+                ["generationConfig"] = new Dictionary<string, object>
                 {
-                    ["languageCode"] = speechLangCode
-                }
-            },
-            ["systemInstruction"] = new Dictionary<string, object>
+                    ["responseModalities"] = new[] { "TEXT" }
+                },
+                ["inputAudioTranscription"] = new Dictionary<string, object>(),
+                ["realtimeInputConfig"] = new Dictionary<string, object>
+                {
+                    ["automaticActivityDetection"] = new Dictionary<string, object>
+                    {
+                        ["startOfSpeechSensitivity"] = "START_SENSITIVITY_HIGH",
+                        ["endOfSpeechSensitivity"] = "END_SENSITIVITY_HIGH",
+                        ["silenceDurationMs"] = 250
+                    }
+                },
+                ["contextWindowCompression"] = new Dictionary<string, object>
+                {
+                    ["slidingWindow"] = new Dictionary<string, object>()
+                },
+                ["sessionResumption"] = !string.IsNullOrWhiteSpace(_resumptionHandle)
+                    ? new Dictionary<string, object> { ["handle"] = _resumptionHandle }
+                    : new Dictionary<string, object>()
+            };
+        }
+        else
+        {
+            string targetLang = string.IsNullOrWhiteSpace(cfg.TargetLanguage) ? "简体中文" : cfg.TargetLanguage;
+            string systemPrompt = BuildSystemPrompt(targetLang);
+            string speechLangCode = MapSpeechLanguageCode(targetLang);
+
+            setupObj = new Dictionary<string, object>
             {
-                ["parts"] = new[] { new Dictionary<string, string> { ["text"] = systemPrompt } }
-            },
-            ["inputAudioTranscription"] = new Dictionary<string, object>(),
-            ["outputAudioTranscription"] = new Dictionary<string, object>(),
-            ["contextWindowCompression"] = new Dictionary<string, object>
-            {
-                ["slidingWindow"] = new Dictionary<string, object>()
-            },
-            ["sessionResumption"] = !string.IsNullOrWhiteSpace(_resumptionHandle)
-                ? new Dictionary<string, object> { ["handle"] = _resumptionHandle }
-                : new Dictionary<string, object>()
-        };
+                ["model"] = modelName,
+                ["generationConfig"] = new Dictionary<string, object>
+                {
+                    ["responseModalities"] = new[] { "AUDIO" },
+                    ["temperature"] = 0.2,
+                    ["speechConfig"] = new Dictionary<string, object>
+                    {
+                        ["languageCode"] = speechLangCode
+                    }
+                },
+                ["systemInstruction"] = new Dictionary<string, object>
+                {
+                    ["parts"] = new[] { new Dictionary<string, string> { ["text"] = systemPrompt } }
+                },
+                ["inputAudioTranscription"] = new Dictionary<string, object>(),
+                ["outputAudioTranscription"] = new Dictionary<string, object>(),
+                ["contextWindowCompression"] = new Dictionary<string, object>
+                {
+                    ["slidingWindow"] = new Dictionary<string, object>()
+                },
+                ["sessionResumption"] = !string.IsNullOrWhiteSpace(_resumptionHandle)
+                    ? new Dictionary<string, object> { ["handle"] = _resumptionHandle }
+                    : new Dictionary<string, object>()
+            };
+        }
 
         var payload = JsonSerializer.Serialize(new Dictionary<string, object> { ["setup"] = setupObj });
         await SendTextRawAsync(ws, payload, ct);

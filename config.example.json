@@ -1,6 +1,9 @@
 {
   "ApiKey": "",
   "ProxyUrl": "http://127.0.0.1:10808",
+  "TranslateMode": "dual",
+  "TranscribeModel": "gemini-transcribe-live-1",
+  "TextTranslateModel": "gemini-2.5-flash-lite",
   "Model": "gemini-4-live-translate",
   "TargetLanguage": "简体中文",
   "AudioSource": "system",
