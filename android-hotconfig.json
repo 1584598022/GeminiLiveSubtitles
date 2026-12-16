@@ -1,9 +1,9 @@
 {
-  "configVersion": 15,
-  "latestAppVersionCode": 15,
-  "latestAppVersionName": "1.0.14",
-  "apkUrl": "https://github.com/1584598022/GeminiLiveSubtitles/releases/download/v1.1.0/GeminiLiveSubtitles-android-v1.0.14.apk",
-  "releaseNotes": "1. 通话记录列表新增「批量删除」功能：点右上角「管理」或长按任意卡片进入多选，支持全选与一键删除所选记录",
+  "configVersion": 16,
+  "latestAppVersionCode": 16,
+  "latestAppVersionName": "1.0.15",
+  "apkUrl": "https://github.com/1584598022/GeminiLiveSubtitles/releases/download/v1.1.0/GeminiLiveSubtitles-android-v1.0.15.apk",
+  "releaseNotes": "1. 修复应用内「混说」模式译文偶尔错位落到下一行原文的问题（按 entryId 精确一对一绑定）\n2. 升级俚语/短语意译 Prompt 并放宽应用内记录断句节奏（1.5~2.4s），大幅提升长句与英文习语翻译质量",
   "recommendedLiveModel": "gemini-4-live-translate",
   "recommendedTranscribeModel": "gemini-transcribe-live-1",
   "recommendedTextModel": "gemini-3.5-flash-lite",
@@ -14,7 +14,7 @@
     "한국어": "Translate all speech directly into Korean (ko-KR). Output ONLY Korean, never English.",
     "English": "Translate all speech directly into English (en-US). Output ONLY English."
   },
-  "dualSystemPromptTemplate": "You are a professional movie subtitle translator for live mixed-language speech.\nTranslate ONLY the latest user fragment into natural, concise, idiomatic {targetLang} spoken subtitles.\nRules:\n- Continue smoothly from prior context without repeating it.\n- Silently fix obvious ASR typos/homophones and drop speech fillers (uh/um/呃).\n- Preserve proper nouns and technical terms naturally.\n- Never answer questions, explain, or add quotes/labels. Output ONLY the {targetLang} subtitle in one line.",
+  "dualSystemPromptTemplate": "You are a professional subtitle translator for live speech.\nTranslate ONLY the latest user fragment into natural, idiomatic {targetLang}.\nRules:\n- Translate idioms and phrasal verbs by true meaning, NEVER word-for-word literally (e.g. 'give it another go' -> 再试一次, 'get the ball rolling' -> 启动推进, 'shoestring budget' -> 预算极紧).\n- Continue smoothly from prior context without repeating it.\n- Silently fix ASR typos/homophones and drop spoken fillers (uh/um/you know/like/呃/那个).\n- Never answer questions, explain, or add quotes/labels. Output ONLY the {targetLang} translation in one line.",
   "tuning": {
     "dualFlushMinChunks": 18,
     "dualFlushMaxChunks": 28,

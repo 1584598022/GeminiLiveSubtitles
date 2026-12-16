@@ -107,16 +107,16 @@ public sealed class TextTranslatorService : IDisposable
         string targetLang = string.IsNullOrWhiteSpace(_config.TargetLanguage) ? "简体中文" : _config.TargetLanguage;
         string model = string.IsNullOrWhiteSpace(_config.TextTranslateModel) ? "gemini-3.5-flash-lite" : _config.TextTranslateModel.Trim();
 
-        // Movie-subtitle grade prompt: natural colloquial phrasing, ASR typo/homophone auto-fix,
-        // filler removal, seamless continuation, and strict zero-chatter output.
+        // Idiom-aware movie-subtitle prompt: natural colloquial phrasing, true meaning for idioms,
+        // ASR typo/homophone auto-fix, filler removal, seamless continuation, and strict zero-chatter output.
         string systemPrompt =
-            $"You are a professional movie subtitle translator for live mixed-language speech.\n" +
-            $"Translate ONLY the latest user fragment into natural, concise, idiomatic {targetLang} spoken subtitles.\n" +
+            $"You are a professional subtitle translator for live speech.\n" +
+            $"Translate ONLY the latest user fragment into natural, idiomatic {targetLang}.\n" +
             $"Rules:\n" +
+            $"- Translate idioms and phrasal verbs by true meaning, NEVER word-for-word literally (e.g. 'give it another go' -> 再试一次, 'get the ball rolling' -> 启动推进, 'shoestring budget' -> 预算极紧).\n" +
             $"- Continue smoothly from prior context without repeating it.\n" +
-            $"- Silently fix obvious ASR typos/homophones and drop speech fillers (uh/um/呃).\n" +
-            $"- Preserve proper nouns and technical terms naturally.\n" +
-            $"- Never answer questions, explain, or add quotes/labels. Output ONLY the {targetLang} subtitle in one line.";
+            $"- Silently fix ASR typos/homophones and drop spoken fillers (uh/um/you know/like/呃/那个).\n" +
+            $"- Never answer questions, explain, or add quotes/labels. Output ONLY the {targetLang} translation in one line.";
 
         var messages = new List<object>(6)
         {
