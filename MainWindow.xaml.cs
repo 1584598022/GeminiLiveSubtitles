@@ -201,6 +201,34 @@ public partial class MainWindow : Window
         RenderTranslatedSubtitle();
     }
 
+    private (int OrigLines, int TransLines) ComputeAdaptiveLineCounts()
+    {
+        double totalH = Math.Max(TranslatedText.LineHeight, SubtitleArea.ActualHeight - 8);
+        double transLH = Math.Max(16, TranslatedText.LineHeight);
+
+        if (!_config.ShowOriginal)
+        {
+            int tLines = Math.Max(1, (int)Math.Floor(totalH / transLH));
+            return (0, tLines);
+        }
+
+        double origLH = Math.Max(14, OriginalText.LineHeight);
+        double gap = 8; // margin between original and translated blocks
+        double usableH = Math.Max(origLH + transLH, totalH - gap);
+
+        // Allocate ~38% of height to original text and ~62% to translated text,
+        // while always guaranteeing at least 1 full line for each and zero half-line clipping.
+        int origLines = Math.Max(1, (int)Math.Floor((usableH * 0.38) / origLH));
+        int transLines = Math.Max(1, (int)Math.Floor((usableH - origLines * origLH) / transLH));
+
+        // If spare height remains after flooring transLines, give it to original lines if it fits a whole line
+        double remaining = usableH - (origLines * origLH + transLines * transLH);
+        if (remaining >= origLH)
+            origLines += (int)Math.Floor(remaining / origLH);
+
+        return (origLines, transLines);
+    }
+
     private void RenderOriginalSubtitle()
     {
         if (!_config.ShowOriginal) return;
@@ -213,7 +241,8 @@ public partial class MainWindow : Window
             return;
         }
         double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
-        OriginalText.Text = FormatWindowWholeLines(raw, OriginalText, availW, maxLines: 1, _origScrollLinesBack, out int maxBack);
+        var (origMaxLines, _) = ComputeAdaptiveLineCounts();
+        OriginalText.Text = FormatWindowWholeLines(raw, OriginalText, availW, origMaxLines, _origScrollLinesBack, out int maxBack);
         _maxOrigScrollLinesBack = maxBack;
         if (_origScrollLinesBack > _maxOrigScrollLinesBack)
             _origScrollLinesBack = _maxOrigScrollLinesBack;
@@ -230,11 +259,9 @@ public partial class MainWindow : Window
         }
 
         double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
-        double origH = _config.ShowOriginal ? OriginalText.LineHeight + 8 : 0;
-        double availH = Math.Max(TranslatedText.LineHeight, SubtitleArea.ActualHeight - origH - 6);
-        int maxLines = Math.Max(1, (int)Math.Floor(availH / TranslatedText.LineHeight));
+        var (_, transMaxLines) = ComputeAdaptiveLineCounts();
 
-        TranslatedText.Text = FormatWindowWholeLines(raw, TranslatedText, availW, maxLines, _scrollLinesBack, out int maxBack);
+        TranslatedText.Text = FormatWindowWholeLines(raw, TranslatedText, availW, transMaxLines, _scrollLinesBack, out int maxBack);
         _maxScrollLinesBack = maxBack;
         if (_scrollLinesBack > _maxScrollLinesBack)
             _scrollLinesBack = _maxScrollLinesBack;
