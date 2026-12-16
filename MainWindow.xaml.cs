@@ -22,9 +22,18 @@ public partial class MainWindow : Window
     private readonly TextTranslatorService _textTranslator = new();
     private readonly DispatcherTimer _hideTimer;
     private readonly DispatcherTimer _resizeDebounceTimer;
+    private readonly DispatcherTimer _subtitleFadeTimer;
 
     private readonly StringBuilder _currentInput = new();
     private readonly StringBuilder _currentOutput = new();
+    private readonly List<string> _origSentences = new();
+    private readonly List<string> _transSentences = new();
+    private bool _origSentenceClosed = true;
+    private bool _transSentenceClosed = true;
+    private DateTime _lastOrigDeltaAt = DateTime.MinValue;
+    private DateTime _lastTransDeltaAt = DateTime.MinValue;
+    private int _origSentenceBack;
+    private int _transSentenceBack;
     private int _origScrollLinesBack;
     private int _maxOrigScrollLinesBack;
     private int _scrollLinesBack;
@@ -32,6 +41,8 @@ public partial class MainWindow : Window
     private bool _turnEnded = true;
     private bool _isRunning;
     private bool _isHoverUiVisible;
+
+    private bool IsMovieStyle => !string.Equals(_config.SubtitleStyle, "scroll", StringComparison.OrdinalIgnoreCase);
 
     public MainWindow()
     {
@@ -51,6 +62,22 @@ public partial class MainWindow : Window
         {
             _resizeDebounceTimer.Stop();
             RefreshDisplayedSubtitles();
+        };
+
+        _subtitleFadeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5.0) };
+        _subtitleFadeTimer.Tick += (_, _) =>
+        {
+            _subtitleFadeTimer.Stop();
+            if (!IsMovieStyle || !_isRunning || IsMouseOver || LangPopup.IsOpen) return;
+            if (_origSentenceBack > 0 || _transSentenceBack > 0) return;
+
+            _origSentenceClosed = true;
+            _transSentenceClosed = true;
+            var fadeOut = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(380))
+            {
+                EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+            };
+            SubtitleArea.BeginAnimation(OpacityProperty, fadeOut);
         };
 
         SourceInitialized += (_, _) => ApplyCaptureProtection();
@@ -127,6 +154,8 @@ public partial class MainWindow : Window
                 string cleaned = CleanControlTokens(delta);
                 if (string.IsNullOrEmpty(cleaned)) return;
 
+                WakeSubtitles();
+
                 if (_config.TranslateMode == "dual")
                 {
                     if (_currentInput.Length > 0 && NeedsSpaceBetween(_currentInput[^1], cleaned[0]))
@@ -134,14 +163,19 @@ public partial class MainWindow : Window
                     _currentInput.Append(cleaned);
                     if (_currentInput.Length > 6000)
                         _currentInput.Remove(0, _currentInput.Length - 4000);
-                    RenderOriginalSubtitle();
+
+                    bool startedNew = AppendToSentenceHistory(_origSentences, ref _origSentenceClosed, ref _lastOrigDeltaAt, cleaned, forceNew: false);
+                    if (startedNew && _origSentenceBack > 0)
+                        _origSentenceBack = Math.Min(_origSentences.Count - 1, _origSentenceBack + 1);
+                    RenderOriginalSubtitle(animateNewSentence: startedNew);
 
                     // Enqueue accurate mixed-language segment to streaming LLM text translator
                     _textTranslator.Enqueue(cleaned);
                     return;
                 }
 
-                if (_turnEnded && _currentInput.Length > 0 && !char.IsWhiteSpace(_currentInput[^1]) && !char.IsWhiteSpace(cleaned[0]))
+                bool turnBreak = _turnEnded;
+                if (_turnEnded && _currentInput.Length > 0 && NeedsSpaceBetween(_currentInput[^1], cleaned[0]))
                     _currentInput.Append(' ');
                 _turnEnded = false;
                 _currentInput.Append(cleaned);
@@ -149,7 +183,10 @@ public partial class MainWindow : Window
                 if (_currentInput.Length > 6000)
                     _currentInput.Remove(0, _currentInput.Length - 4000);
 
-                RenderOriginalSubtitle();
+                bool newOrig = AppendToSentenceHistory(_origSentences, ref _origSentenceClosed, ref _lastOrigDeltaAt, cleaned, forceNew: turnBreak);
+                if (newOrig && _origSentenceBack > 0)
+                    _origSentenceBack = Math.Min(_origSentences.Count - 1, _origSentenceBack + 1);
+                RenderOriginalSubtitle(animateNewSentence: newOrig);
             });
         };
 
@@ -158,6 +195,8 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() =>
             {
                 if (_config.TranslateMode != "dual" || !_isRunning || string.IsNullOrEmpty(delta)) return;
+                WakeSubtitles();
+
                 if (isNewSegment && _currentOutput.Length > 0 && NeedsSpaceBetween(_currentOutput[^1], delta[0]))
                     _currentOutput.Append(' ');
                 _currentOutput.Append(delta);
@@ -165,7 +204,10 @@ public partial class MainWindow : Window
                 if (_currentOutput.Length > 6000)
                     _currentOutput.Remove(0, _currentOutput.Length - 4000);
 
-                RenderTranslatedSubtitle();
+                bool newTrans = AppendToSentenceHistory(_transSentences, ref _transSentenceClosed, ref _lastTransDeltaAt, delta, forceNew: false);
+                if (newTrans && _transSentenceBack > 0)
+                    _transSentenceBack = Math.Min(_transSentences.Count - 1, _transSentenceBack + 1);
+                RenderTranslatedSubtitle(animateNewSentence: newTrans);
             });
         };
 
@@ -182,13 +224,19 @@ public partial class MainWindow : Window
                 string cleaned = CleanControlTokens(delta);
                 if (string.IsNullOrEmpty(cleaned)) return;
 
+                WakeSubtitles();
+
+                bool turnBreak = _turnEnded;
                 _turnEnded = false;
                 _currentOutput.Append(cleaned);
 
                 if (_currentOutput.Length > 6000)
                     _currentOutput.Remove(0, _currentOutput.Length - 4000);
 
-                RenderTranslatedSubtitle();
+                bool newTrans = AppendToSentenceHistory(_transSentences, ref _transSentenceClosed, ref _lastTransDeltaAt, cleaned, forceNew: turnBreak);
+                if (newTrans && _transSentenceBack > 0)
+                    _transSentenceBack = Math.Min(_transSentences.Count - 1, _transSentenceBack + 1);
+                RenderTranslatedSubtitle(animateNewSentence: newTrans);
             });
         };
 
@@ -197,6 +245,8 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() =>
             {
                 _turnEnded = true;
+                _origSentenceClosed = true;
+                _transSentenceClosed = true;
             });
         };
     }
@@ -217,10 +267,136 @@ public partial class MainWindow : Window
         return true;
     }
 
+    private void WakeSubtitles(bool restartFade = true)
+    {
+        _subtitleFadeTimer.Stop();
+        SubtitleArea.BeginAnimation(OpacityProperty, null);
+        SubtitleArea.Opacity = 1.0;
+
+        if (restartFade && IsMovieStyle && _isRunning && !IsMouseOver && !LangPopup.IsOpen &&
+            _origSentenceBack == 0 && _transSentenceBack == 0)
+        {
+            _subtitleFadeTimer.Start();
+        }
+    }
+
+    private static void AnimateSentenceSwap(TextBlock tb)
+    {
+        var fadeIn = new DoubleAnimation(0.32, 1.0, TimeSpan.FromMilliseconds(95))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+        };
+        tb.BeginAnimation(OpacityProperty, fadeIn);
+    }
+
+    private static bool IsTerminalPunctuation(char c) =>
+        c is '。' or '！' or '？' or '.' or '!' or '?';
+
+    private static bool IsDecimalOrEllipsisDot(string text, int idx)
+    {
+        if (text[idx] != '.') return false;
+        if (idx > 0 && char.IsDigit(text[idx - 1]) && idx + 1 < text.Length && char.IsDigit(text[idx + 1]))
+            return true;
+        if (idx + 1 < text.Length && text[idx + 1] == '.')
+            return true;
+        if (idx > 0 && text[idx - 1] == '.')
+            return true;
+        return false;
+    }
+
+    private static List<string> SplitAtSentenceBoundaries(string incoming)
+    {
+        var parts = new List<string>(2);
+        string normalized = incoming.Replace("\r", " ").Replace("\n", " ");
+        int start = 0;
+
+        for (int i = 0; i < normalized.Length; i++)
+        {
+            char c = normalized[i];
+            if (!IsTerminalPunctuation(c)) continue;
+            if (IsDecimalOrEllipsisDot(normalized, i)) continue;
+
+            // Consume trailing closing quotes/brackets attached to the sentence end
+            int end = i + 1;
+            while (end < normalized.Length && normalized[end] is '"' or '\'' or '”' or '’' or '」' or '』' or ')' or '）')
+                end++;
+
+            string seg = normalized.Substring(start, end - start);
+            if (!string.IsNullOrWhiteSpace(seg))
+                parts.Add(seg);
+            start = end;
+            i = end - 1;
+        }
+
+        if (start < normalized.Length)
+        {
+            string tail = normalized.Substring(start);
+            if (!string.IsNullOrWhiteSpace(tail))
+                parts.Add(tail);
+        }
+
+        return parts;
+    }
+
+    private static bool EndsWithSentenceEnd(string s)
+    {
+        string t = s.TrimEnd();
+        if (t.Length == 0) return false;
+        int i = t.Length - 1;
+        while (i > 0 && t[i] is '"' or '\'' or '”' or '’' or '」' or '』' or ')' or '）')
+            i--;
+        return IsTerminalPunctuation(t[i]) && !IsDecimalOrEllipsisDot(t, i);
+    }
+
+    private static bool AppendToSentenceHistory(
+        List<string> sentences,
+        ref bool sentenceClosed,
+        ref DateTime lastDeltaAt,
+        string incoming,
+        bool forceNew)
+    {
+        bool startedNew = false;
+        var now = DateTime.UtcNow;
+
+        if (forceNew || (sentences.Count > 0 && !sentenceClosed && lastDeltaAt != DateTime.MinValue && (now - lastDeltaAt).TotalSeconds >= 2.2))
+            sentenceClosed = true;
+
+        lastDeltaAt = now;
+
+        var parts = SplitAtSentenceBoundaries(incoming);
+        foreach (string rawPart in parts)
+        {
+            string piece = rawPart.TrimStart();
+            if (piece.Length == 0) continue;
+
+            if (sentenceClosed || sentences.Count == 0)
+            {
+                sentences.Add(piece);
+                if (sentences.Count > 200)
+                    sentences.RemoveAt(0);
+                sentenceClosed = false;
+                startedNew = true;
+            }
+            else
+            {
+                string prev = sentences[^1];
+                string joined = prev.Length > 0 && NeedsSpaceBetween(prev[^1], piece[0])
+                    ? prev + " " + piece
+                    : prev + piece;
+                sentences[^1] = joined;
+            }
+
+            if (EndsWithSentenceEnd(piece))
+                sentenceClosed = true;
+        }
+
+        return startedNew;
+    }
+
     private void RefreshDisplayedSubtitles()
     {
-        RenderOriginalSubtitle();
-        RenderTranslatedSubtitle();
+        RenderOriginalSubtitle(animateNewSentence: false);
+        RenderTranslatedSubtitle(animateNewSentence: false);
     }
 
     private (int OrigLines, int TransLines) ComputeAdaptiveLineCounts()
@@ -251,9 +427,29 @@ public partial class MainWindow : Window
         return (origLines, transLines);
     }
 
-    private void RenderOriginalSubtitle()
+    private void RenderOriginalSubtitle(bool animateNewSentence = false)
     {
         if (!_config.ShowOriginal) return;
+
+        double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
+        var (origMaxLines, _) = ComputeAdaptiveLineCounts();
+
+        if (IsMovieStyle)
+        {
+            if (_origSentences.Count == 0)
+            {
+                OriginalText.Text = "";
+                _origSentenceBack = 0;
+                return;
+            }
+
+            int movieOrigMaxLines = Math.Clamp(origMaxLines, 1, 2);
+            bool pageFlipped = RenderMovieSentence(_origSentences, OriginalText, availW, movieOrigMaxLines, ref _origSentenceBack);
+            if ((animateNewSentence || pageFlipped) && _origSentenceBack == 0)
+                AnimateSentenceSwap(OriginalText);
+            return;
+        }
+
         string raw = _currentInput.ToString().Trim();
         if (string.IsNullOrEmpty(raw))
         {
@@ -262,16 +458,33 @@ public partial class MainWindow : Window
             _maxOrigScrollLinesBack = 0;
             return;
         }
-        double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
-        var (origMaxLines, _) = ComputeAdaptiveLineCounts();
+
         OriginalText.Text = FormatWindowWholeLines(raw, OriginalText, availW, origMaxLines, _origScrollLinesBack, out int maxBack);
         _maxOrigScrollLinesBack = maxBack;
         if (_origScrollLinesBack > _maxOrigScrollLinesBack)
             _origScrollLinesBack = _maxOrigScrollLinesBack;
     }
 
-    private void RenderTranslatedSubtitle()
+    private void RenderTranslatedSubtitle(bool animateNewSentence = false)
     {
+        double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
+        var (_, transMaxLines) = ComputeAdaptiveLineCounts();
+
+        if (IsMovieStyle)
+        {
+            if (_transSentences.Count == 0)
+            {
+                _transSentenceBack = 0;
+                return;
+            }
+
+            int movieTransMaxLines = Math.Clamp(transMaxLines, 1, 2);
+            bool pageFlipped = RenderMovieSentence(_transSentences, TranslatedText, availW, movieTransMaxLines, ref _transSentenceBack);
+            if ((animateNewSentence || pageFlipped) && _transSentenceBack == 0)
+                AnimateSentenceSwap(TranslatedText);
+            return;
+        }
+
         string raw = _currentOutput.ToString().Trim();
         if (string.IsNullOrEmpty(raw))
         {
@@ -280,36 +493,67 @@ public partial class MainWindow : Window
             return;
         }
 
-        double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
-        var (_, transMaxLines) = ComputeAdaptiveLineCounts();
-
         TranslatedText.Text = FormatWindowWholeLines(raw, TranslatedText, availW, transMaxLines, _scrollLinesBack, out int maxBack);
         _maxScrollLinesBack = maxBack;
         if (_scrollLinesBack > _maxScrollLinesBack)
             _scrollLinesBack = _maxScrollLinesBack;
     }
 
-    private string FormatWindowWholeLines(string text, TextBlock tb, double maxWidth, int maxLines, int scrollLinesBack, out int maxBack)
+    private bool RenderMovieSentence(List<string> sentences, TextBlock tb, double availW, int maxLines, ref int sentenceBack)
     {
-        text = text.Replace("\r", " ").Replace("\n", " ");
-
-        // Fast-path: when pinned to live bottom (scrollLinesBack == 0), only measure a bounded tail window
-        // instead of re-measuring 6000 historical chars on every incoming delta.
-        bool wasTailTruncated = false;
-        int approxCharsPerLine = Math.Max(16, (int)(maxWidth / Math.Max(10, tb.FontSize * 0.5)));
-        if (scrollLinesBack == 0)
+        bool pageFlipped = false;
+        sentenceBack = Math.Clamp(sentenceBack, 0, Math.Max(0, sentences.Count - 1));
+        int idx = sentences.Count - 1 - sentenceBack;
+        string sentence = sentences[idx].Trim();
+        if (string.IsNullOrEmpty(sentence))
         {
-            int fastTailBudget = Math.Max(260, (maxLines + 4) * approxCharsPerLine);
-            if (text.Length > fastTailBudget)
+            tb.Text = "";
+            return false;
+        }
+
+        var lines = WrapIntoWholeLines(sentence, tb, availW);
+
+        // If a run-on live sentence exceeds movie subtitle height (e.g. >2 lines without punctuation),
+        // cleanly archive the completed first lines as a history card and flip to a fresh subtitle card!
+        if (sentenceBack == 0 && lines.Count > maxLines)
+        {
+            string archived = JoinLinesSmart(lines.GetRange(0, maxLines));
+            string remainder = JoinLinesSmart(lines.GetRange(maxLines, lines.Count - maxLines));
+            if (!string.IsNullOrWhiteSpace(archived) && !string.IsNullOrWhiteSpace(remainder))
             {
-                wasTailTruncated = true;
-                text = text[^fastTailBudget..];
-                int spaceCut = text.IndexOf(' ');
-                if (spaceCut > 0 && spaceCut < 24)
-                    text = text[(spaceCut + 1)..];
+                sentences[^1] = archived;
+                sentences.Add(remainder);
+                if (sentences.Count > 200)
+                    sentences.RemoveAt(0);
+                lines = WrapIntoWholeLines(remainder, tb, availW);
+                pageFlipped = true;
             }
         }
 
+        if (lines.Count > maxLines)
+            lines = lines.GetRange(lines.Count - maxLines, maxLines);
+
+        tb.Text = string.Join("\n", lines);
+        return pageFlipped;
+    }
+
+    private static string JoinLinesSmart(List<string> lines)
+    {
+        var sb = new StringBuilder();
+        foreach (string line in lines)
+        {
+            string t = line.Trim();
+            if (t.Length == 0) continue;
+            if (sb.Length > 0 && NeedsSpaceBetween(sb[^1], t[0]))
+                sb.Append(' ');
+            sb.Append(t);
+        }
+        return sb.ToString();
+    }
+
+    private List<string> WrapIntoWholeLines(string text, TextBlock tb, double maxWidth)
+    {
+        text = text.Replace("\r", " ").Replace("\n", " ");
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var typeface = new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight, tb.FontStretch);
         double fontSize = tb.FontSize;
@@ -357,6 +601,32 @@ public partial class MainWindow : Window
             lines.Add(text.Substring(start, end - start).TrimEnd());
             start = end;
         }
+
+        return lines;
+    }
+
+    private string FormatWindowWholeLines(string text, TextBlock tb, double maxWidth, int maxLines, int scrollLinesBack, out int maxBack)
+    {
+        text = text.Replace("\r", " ").Replace("\n", " ");
+
+        // Fast-path: when pinned to live bottom (scrollLinesBack == 0), only measure a bounded tail window
+        // instead of re-measuring 6000 historical chars on every incoming delta.
+        bool wasTailTruncated = false;
+        int approxCharsPerLine = Math.Max(16, (int)(maxWidth / Math.Max(10, tb.FontSize * 0.5)));
+        if (scrollLinesBack == 0)
+        {
+            int fastTailBudget = Math.Max(260, (maxLines + 4) * approxCharsPerLine);
+            if (text.Length > fastTailBudget)
+            {
+                wasTailTruncated = true;
+                text = text[^fastTailBudget..];
+                int spaceCut = text.IndexOf(' ');
+                if (spaceCut > 0 && spaceCut < 24)
+                    text = text[(spaceCut + 1)..];
+            }
+        }
+
+        var lines = WrapIntoWholeLines(text, tb, maxWidth);
 
         maxBack = Math.Max(wasTailTruncated ? 1 : 0, lines.Count - maxLines);
         if (lines.Count <= maxLines)
@@ -444,6 +714,8 @@ public partial class MainWindow : Window
         OriginalText.Foreground = ParseBrushOrDefault(_config.OriginalColor, Color.FromRgb(0xF0, 0xF2, 0xF5));
         OriginalText.Visibility = _config.ShowOriginal ? Visibility.Visible : Visibility.Collapsed;
         BilingualBtn.Content = _config.ShowOriginal ? "双语" : "单语";
+        StyleBtn.Content = IsMovieStyle ? "逐句" : "滚动";
+        SubtitleStack.VerticalAlignment = IsMovieStyle ? VerticalAlignment.Center : VerticalAlignment.Top;
         ModeBtn.Content = _config.TranslateMode == "dual" ? "混说" : "同传";
         AudioSourceBtn.Content = FormatAudioSourceLabel(_config.AudioSource);
         LangBtn.Content = $"{_config.TargetLanguage} ▾";
@@ -496,11 +768,20 @@ public partial class MainWindow : Window
         TranslatedText.Text = "";
         _currentInput.Clear();
         _currentOutput.Clear();
+        _origSentences.Clear();
+        _transSentences.Clear();
+        _origSentenceClosed = true;
+        _transSentenceClosed = true;
+        _lastOrigDeltaAt = DateTime.MinValue;
+        _lastTransDeltaAt = DateTime.MinValue;
+        _origSentenceBack = 0;
+        _transSentenceBack = 0;
         _origScrollLinesBack = 0;
         _maxOrigScrollLinesBack = 0;
         _scrollLinesBack = 0;
         _maxScrollLinesBack = 0;
         _turnEnded = true;
+        WakeSubtitles(restartFade: false);
 
         _audio.Start(_config.AudioSource, _config.MicDeviceId);
         if (_config.TranslateMode == "dual")
@@ -605,6 +886,20 @@ public partial class MainWindow : Window
         RefreshDisplayedSubtitles();
     }
 
+    private void StyleBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _config.SubtitleStyle = IsMovieStyle ? "scroll" : "movie";
+        _config.Save();
+        StyleBtn.Content = IsMovieStyle ? "逐句" : "滚动";
+        SubtitleStack.VerticalAlignment = IsMovieStyle ? VerticalAlignment.Center : VerticalAlignment.Top;
+        _origSentenceBack = 0;
+        _transSentenceBack = 0;
+        _origScrollLinesBack = 0;
+        _scrollLinesBack = 0;
+        WakeSubtitles(restartFade: IsMovieStyle);
+        RefreshDisplayedSubtitles();
+    }
+
     private void ShieldBtn_Click(object sender, RoutedEventArgs e)
     {
         _config.ExcludeFromCapture = !_config.ExcludeFromCapture;
@@ -643,6 +938,7 @@ public partial class MainWindow : Window
     private void Window_MouseEnter(object sender, MouseEventArgs e)
     {
         _hideTimer.Stop();
+        WakeSubtitles(restartFade: false);
         SetChromeVisible(true);
     }
 
@@ -650,11 +946,58 @@ public partial class MainWindow : Window
     {
         if (!LangPopup.IsOpen)
             _hideTimer.Start();
+        if (IsMovieStyle && _isRunning && _origSentenceBack == 0 && _transSentenceBack == 0)
+            _subtitleFadeTimer.Start();
     }
 
     private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         string modeLabel = _config.TranslateMode == "dual" ? "混说" : "同传";
+        WakeSubtitles(restartFade: false);
+
+        if (IsMovieStyle)
+        {
+            if (_config.ShowOriginal && OriginalText.IsMouseOver)
+            {
+                if (_origSentences.Count <= 1 && _origSentenceBack <= 0) return;
+
+                if (e.Delta > 0)
+                    _origSentenceBack = Math.Min(_origSentences.Count - 1, _origSentenceBack + 1);
+                else if (e.Delta < 0)
+                    _origSentenceBack = Math.Max(0, _origSentenceBack - 1);
+
+                RenderOriginalSubtitle(animateNewSentence: false);
+
+                if (_origSentenceBack > 0)
+                    StatusText.Text = $"回看原文 (前 {_origSentenceBack} 句) · 向下滚回实时";
+                else if (_transSentenceBack > 0)
+                    StatusText.Text = $"回看译文 (前 {_transSentenceBack} 句) · 向下滚回实时";
+                else if (_isRunning)
+                    StatusText.Text = $"{modeLabel} · {_config.TargetLanguage}";
+
+                e.Handled = true;
+                return;
+            }
+
+            if (_transSentences.Count <= 1 && _transSentenceBack <= 0) return;
+
+            if (e.Delta > 0)
+                _transSentenceBack = Math.Min(_transSentences.Count - 1, _transSentenceBack + 1);
+            else if (e.Delta < 0)
+                _transSentenceBack = Math.Max(0, _transSentenceBack - 1);
+
+            RenderTranslatedSubtitle(animateNewSentence: false);
+
+            if (_transSentenceBack > 0)
+                StatusText.Text = $"回看译文 (前 {_transSentenceBack} 句) · 向下滚回实时";
+            else if (_origSentenceBack > 0)
+                StatusText.Text = $"回看原文 (前 {_origSentenceBack} 句) · 向下滚回实时";
+            else if (_isRunning)
+                StatusText.Text = $"{modeLabel} · {_config.TargetLanguage}";
+
+            e.Handled = true;
+            return;
+        }
 
         if (_config.ShowOriginal && OriginalText.IsMouseOver)
         {

@@ -10,6 +10,7 @@
   "AudioSource": "system",
   "MicDeviceId": "",
   "ShowOriginal": true,
+  "SubtitleStyle": "movie",
   "ExcludeFromCapture": true,
   "FontSize": 22,
   "TranslatedColor": "#FFFFFF",

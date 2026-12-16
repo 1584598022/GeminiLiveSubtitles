@@ -16,6 +16,7 @@ public class AppConfig
     public string AudioSource { get; set; } = "system"; // "system", "mic", or "both"
     public string MicDeviceId { get; set; } = ""; // empty = system default mic
     public bool ShowOriginal { get; set; } = true;
+    public string SubtitleStyle { get; set; } = "movie"; // "movie" (电影逐句，默认) or "scroll" (连续滚动)
     public bool ExcludeFromCapture { get; set; } = true;
     public double FontSize { get; set; } = 22;
     public string TranslatedColor { get; set; } = "#FFFFFF";

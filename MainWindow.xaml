@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Gemini Live 字幕"
         Width="820" Height="150"
-        MinWidth="420" MinHeight="96"
+        MinWidth="480" MinHeight="96"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -83,6 +83,7 @@
                     <Button x:Name="ModeBtn" Content="同传" ToolTip="切换模式：同传（默认，1秒极速滚动，抗BGM） / 混说（双管道，无BGM多语混说更准）" Style="{StaticResource MinimalBtn}" Click="ModeBtn_Click"/>
                     <Button x:Name="AudioSourceBtn" Content="系统" ToolTip="切换音源：系统 / 麦克风 / 系统+麦" Style="{StaticResource MinimalBtn}" Click="AudioSourceBtn_Click"/>
                     <Button x:Name="BilingualBtn" Content="双语" ToolTip="切换显示：双语 / 仅译文" Style="{StaticResource MinimalBtn}" Click="BilingualBtn_Click"/>
+                    <Button x:Name="StyleBtn" Content="逐句" ToolTip="切换字幕样式：逐句（电影式一句一显） / 滚动（连续多行）" Style="{StaticResource MinimalBtn}" Click="StyleBtn_Click"/>
                     <Button x:Name="ShieldBtn" Content="隐身" ToolTip="屏幕共享防捕获开关" Style="{StaticResource MinimalBtn}" Click="ShieldBtn_Click"/>
                     <Button Content="设置" Style="{StaticResource MinimalBtn}" Click="SettingsBtn_Click"/>
                     <Border Width="1" Height="12" Background="#30FFFFFF" Margin="5,0"/>
@@ -93,45 +94,39 @@
 
             <!-- Pure subtitle display area with whole-line paging (never clips half-lines) -->
             <Grid x:Name="SubtitleArea" Grid.Row="1" ClipToBounds="True">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
+                <StackPanel x:Name="SubtitleStack" VerticalAlignment="Center">
+                    <TextBlock x:Name="OriginalText"
+                               Text=""
+                               Foreground="#F0F2F5"
+                               FontSize="15"
+                               FontWeight="Medium"
+                               FontFamily="Segoe UI, Microsoft YaHei UI"
+                               LineStackingStrategy="BlockLineHeight"
+                               LineHeight="22"
+                               TextWrapping="NoWrap"
+                               TextAlignment="Center"
+                               Margin="4,2,4,4">
+                        <TextBlock.Effect>
+                            <DropShadowEffect Color="Black" BlurRadius="3" ShadowDepth="1.5" Opacity="0.95" RenderingBias="Performance"/>
+                        </TextBlock.Effect>
+                    </TextBlock>
 
-                <TextBlock x:Name="OriginalText"
-                           Grid.Row="0"
-                           Text=""
-                           Foreground="#F0F2F5"
-                           FontSize="15"
-                           FontWeight="Medium"
-                           FontFamily="Segoe UI, Microsoft YaHei UI"
-                           LineStackingStrategy="BlockLineHeight"
-                           LineHeight="22"
-                           TextWrapping="NoWrap"
-                           TextAlignment="Center"
-                           Margin="4,2,4,4">
-                    <TextBlock.Effect>
-                        <DropShadowEffect Color="Black" BlurRadius="3" ShadowDepth="1.5" Opacity="0.95" RenderingBias="Performance"/>
-                    </TextBlock.Effect>
-                </TextBlock>
-
-                <TextBlock x:Name="TranslatedText"
-                           Grid.Row="1"
-                           Text=""
-                           Foreground="#FFFFFF"
-                           FontSize="22"
-                           FontWeight="SemiBold"
-                           FontFamily="Segoe UI, Microsoft YaHei UI"
-                           LineStackingStrategy="BlockLineHeight"
-                           LineHeight="32"
-                           TextWrapping="NoWrap"
-                           TextAlignment="Center"
-                           VerticalAlignment="Top"
-                           Margin="4,2,4,2">
-                    <TextBlock.Effect>
-                        <DropShadowEffect Color="Black" BlurRadius="4" ShadowDepth="1.5" Opacity="0.98" RenderingBias="Performance"/>
-                    </TextBlock.Effect>
-                </TextBlock>
+                    <TextBlock x:Name="TranslatedText"
+                               Text=""
+                               Foreground="#FFFFFF"
+                               FontSize="22"
+                               FontWeight="SemiBold"
+                               FontFamily="Segoe UI, Microsoft YaHei UI"
+                               LineStackingStrategy="BlockLineHeight"
+                               LineHeight="32"
+                               TextWrapping="NoWrap"
+                               TextAlignment="Center"
+                               Margin="4,2,4,2">
+                        <TextBlock.Effect>
+                            <DropShadowEffect Color="Black" BlurRadius="4" ShadowDepth="1.5" Opacity="0.98" RenderingBias="Performance"/>
+                        </TextBlock.Effect>
+                    </TextBlock>
+                </StackPanel>
             </Grid>
         </Grid>
     </Border>
