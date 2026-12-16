@@ -13,6 +13,8 @@ public class AppConfig
     public bool ShowOriginal { get; set; } = true;
     public bool ExcludeFromCapture { get; set; } = true;
     public double FontSize { get; set; } = 22;
+    public string TranslatedColor { get; set; } = "#FFFFFF";
+    public string OriginalColor { get; set; } = "#F0F2F5";
     public double BackgroundOpacity { get; set; } = 0.0;
     public double WindowLeft { get; set; } = -1;
     public double WindowTop { get; set; } = -1;

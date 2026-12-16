@@ -7,6 +7,8 @@
   "ShowOriginal": true,
   "ExcludeFromCapture": true,
   "FontSize": 22,
+  "TranslatedColor": "#FFFFFF",
+  "OriginalColor": "#F0F2F5",
   "BackgroundOpacity": 0.0,
   "WindowLeft": -1,
   "WindowTop": -1,

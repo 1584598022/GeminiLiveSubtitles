@@ -2,12 +2,39 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="设置"
-        Width="430" Height="395"
+        Width="440" Height="490"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize"
         Background="#141416"
         Foreground="#E4E4E7"
         FontFamily="Segoe UI, Microsoft YaHei UI">
+
+    <Window.Resources>
+        <Style x:Key="ColorDotBtn" TargetType="Button">
+            <Setter Property="Width" Value="20"/>
+            <Setter Property="Height" Value="20"/>
+            <Setter Property="Margin" Value="0,0,7,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="BorderThickness" Value="1.5"/>
+            <Setter Property="BorderBrush" Value="#3AFFFFFF"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="dot"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10"/>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="dot" Property="BorderBrush" Value="#FFFFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
     <Grid Margin="22">
         <Grid.RowDefinitions>
@@ -36,8 +63,50 @@
                     <Slider x:Name="FontSizeSlider" Minimum="14" Maximum="38" TickFrequency="1" IsSnapToTickEnabled="True" ValueChanged="FontSizeSlider_ValueChanged"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2">
-                    <TextBlock x:Name="OpacityLabel" Text="字幕底色: 0% (纯透明)" FontSize="12.5" Foreground="#D4D4D8" Margin="0,0,0,5"/>
+                    <TextBlock x:Name="OpacityLabel" Text="字幕底色: 纯透明" FontSize="12.5" Foreground="#D4D4D8" Margin="0,0,0,5"/>
                     <Slider x:Name="OpacitySlider" Minimum="0" Maximum="0.9" TickFrequency="0.05" IsSnapToTickEnabled="True" ValueChanged="OpacitySlider_ValueChanged"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Translated text color -->
+            <TextBlock Text="译文字体颜色" FontSize="12.5" Foreground="#D4D4D8" Margin="0,14,0,6"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Background="#FFFFFF" Tag="#FFFFFF" Style="{StaticResource ColorDotBtn}" ToolTip="纯白" Click="TransColorPreset_Click"/>
+                    <Button Background="#FDE047" Tag="#FDE047" Style="{StaticResource ColorDotBtn}" ToolTip="暖黄" Click="TransColorPreset_Click"/>
+                    <Button Background="#67E8F9" Tag="#67E8F9" Style="{StaticResource ColorDotBtn}" ToolTip="浅青" Click="TransColorPreset_Click"/>
+                    <Button Background="#86EFAC" Tag="#86EFAC" Style="{StaticResource ColorDotBtn}" ToolTip="淡绿" Click="TransColorPreset_Click"/>
+                    <Button Background="#F9A8D4" Tag="#F9A8D4" Style="{StaticResource ColorDotBtn}" ToolTip="柔粉" Click="TransColorPreset_Click"/>
+                    <Button Background="#D4D4D8" Tag="#D4D4D8" Style="{StaticResource ColorDotBtn}" ToolTip="浅灰" Click="TransColorPreset_Click"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Border x:Name="TransColorPreview" Width="16" Height="16" CornerRadius="4" Background="#FFFFFF" BorderBrush="#40FFFFFF" BorderThickness="1" Margin="0,0,7,0"/>
+                    <TextBox x:Name="TransColorBox" Width="92" Height="26" Padding="6,3" FontSize="12" Background="#1D1D20" Foreground="#FFFFFF" BorderBrush="#2E2E33" TextChanged="TransColorBox_TextChanged"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Original text color -->
+            <TextBlock Text="原文字体颜色" FontSize="12.5" Foreground="#D4D4D8" Margin="0,12,0,6"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Background="#F0F2F5" Tag="#F0F2F5" Style="{StaticResource ColorDotBtn}" ToolTip="亮白" Click="OrigColorPreset_Click"/>
+                    <Button Background="#D4D4D8" Tag="#D4D4D8" Style="{StaticResource ColorDotBtn}" ToolTip="浅灰" Click="OrigColorPreset_Click"/>
+                    <Button Background="#FDE68A" Tag="#FDE68A" Style="{StaticResource ColorDotBtn}" ToolTip="淡黄" Click="OrigColorPreset_Click"/>
+                    <Button Background="#A5F3FC" Tag="#A5F3FC" Style="{StaticResource ColorDotBtn}" ToolTip="淡青" Click="OrigColorPreset_Click"/>
+                    <Button Background="#BBF7D0" Tag="#BBF7D0" Style="{StaticResource ColorDotBtn}" ToolTip="薄荷绿" Click="OrigColorPreset_Click"/>
+                    <Button Background="#A1A1AA" Tag="#A1A1AA" Style="{StaticResource ColorDotBtn}" ToolTip="柔和灰" Click="OrigColorPreset_Click"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Border x:Name="OrigColorPreview" Width="16" Height="16" CornerRadius="4" Background="#F0F2F5" BorderBrush="#40FFFFFF" BorderThickness="1" Margin="0,0,7,0"/>
+                    <TextBox x:Name="OrigColorBox" Width="92" Height="26" Padding="6,3" FontSize="12" Background="#1D1D20" Foreground="#FFFFFF" BorderBrush="#2E2E33" TextChanged="OrigColorBox_TextChanged"/>
                 </StackPanel>
             </Grid>
 

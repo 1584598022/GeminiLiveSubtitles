@@ -246,6 +246,20 @@ public partial class MainWindow : Window
     private static bool IsAsciiWordChar(char c) =>
         (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\'' || c == '-';
 
+    private static SolidColorBrush ParseBrushOrDefault(string? hex, Color fallback)
+    {
+        if (!string.IsNullOrWhiteSpace(hex))
+        {
+            try
+            {
+                if (ColorConverter.ConvertFromString(hex.Trim()) is Color c)
+                    return new SolidColorBrush(c);
+            }
+            catch { }
+        }
+        return new SolidColorBrush(fallback);
+    }
+
     private void SetChromeVisible(bool visible)
     {
         if (_isHoverUiVisible == visible) return;
@@ -299,8 +313,10 @@ public partial class MainWindow : Window
     {
         TranslatedText.FontSize = Math.Clamp(_config.FontSize, 14, 42);
         TranslatedText.LineHeight = Math.Ceiling(TranslatedText.FontSize * 1.48);
+        TranslatedText.Foreground = ParseBrushOrDefault(_config.TranslatedColor, Colors.White);
         OriginalText.FontSize = Math.Max(13, Math.Round(TranslatedText.FontSize * 0.68));
         OriginalText.LineHeight = Math.Ceiling(OriginalText.FontSize * 1.45);
+        OriginalText.Foreground = ParseBrushOrDefault(_config.OriginalColor, Color.FromRgb(0xF0, 0xF2, 0xF5));
         OriginalText.Visibility = _config.ShowOriginal ? Visibility.Visible : Visibility.Collapsed;
         BilingualBtn.Content = _config.ShowOriginal ? "双语" : "单语";
         AudioSourceBtn.Content = _config.AudioSource == "both" ? "系统+麦" : "系统";
