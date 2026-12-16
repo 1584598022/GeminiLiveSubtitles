@@ -226,8 +226,8 @@ public partial class MainWindow : Window
             }
 
             int end = start + best;
-            // Avoid splitting an ASCII word mid-word when wrapping
-            if (end < len && IsAsciiWordChar(text[end - 1]) && IsAsciiWordChar(text[end]))
+            // Avoid splitting ASCII or Korean space-delimited words mid-word when wrapping
+            if (end < len && IsWordJoinChar(text[end - 1]) && IsWordJoinChar(text[end]))
             {
                 int spaceIdx = text.LastIndexOf(' ', end - 1, best);
                 if (spaceIdx > start)
@@ -244,8 +244,9 @@ public partial class MainWindow : Window
         return string.Join("\n", lines.GetRange(lines.Count - maxLines, maxLines));
     }
 
-    private static bool IsAsciiWordChar(char c) =>
-        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\'' || c == '-';
+    private static bool IsWordJoinChar(char c) =>
+        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+        c == '\'' || c == '-' || (c >= 0xAC00 && c <= 0xD7A3);
 
     private static SolidColorBrush ParseBrushOrDefault(string? hex, Color fallback)
     {

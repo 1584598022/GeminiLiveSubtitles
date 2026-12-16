@@ -9,16 +9,17 @@ namespace GeminiLiveSubtitles.Services;
 
 public sealed class GeminiLiveClient : IDisposable
 {
-    private ClientWebSocket? _ws;
+    private ClientWebSocket? _activeWs;
     private CancellationTokenSource? _cts;
+    private Task? _loopTask;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private AppConfig _config = new();
     private string? _resumptionHandle;
     private bool _isSetupComplete;
-    private bool _shouldRun;
+    private long _sessionGen;
     private int _reconnectAttempts;
 
-    public bool IsConnected => _ws?.State == WebSocketState.Open && _isSetupComplete;
+    public bool IsConnected => _activeWs?.State == WebSocketState.Open && _isSetupComplete;
 
     public event Action<string, string>? StatusChanged; // (state: "connected"|"connecting"|"error"|"stopped", message)
     public event Action<string>? InputTranscriptDelta;
@@ -27,25 +28,39 @@ public sealed class GeminiLiveClient : IDisposable
 
     public async Task StartAsync(AppConfig config)
     {
-        await StopAsync();
-        _config = config;
-        _shouldRun = true;
+        await StopAsync(emitStopped: false);
+
+        long gen = Interlocked.Increment(ref _sessionGen);
+        _config = CloneConfig(config);
         _reconnectAttempts = 0;
         _resumptionHandle = null;
         _cts = new CancellationTokenSource();
+        var token = _cts.Token;
 
-        _ = Task.Run(() => RunConnectionLoopAsync(_cts.Token));
+        _loopTask = Task.Run(() => RunConnectionLoopAsync(gen, _config, token));
     }
 
-    private async Task RunConnectionLoopAsync(CancellationToken ct)
+    private static AppConfig CloneConfig(AppConfig src) => new()
     {
-        while (_shouldRun && !ct.IsCancellationRequested)
+        ApiKey = src.ApiKey,
+        ProxyUrl = src.ProxyUrl,
+        Model = src.Model,
+        TargetLanguage = src.TargetLanguage,
+        AudioSource = src.AudioSource,
+    };
+
+    private bool IsCurrentGen(long gen) => Interlocked.Read(ref _sessionGen) == gen;
+
+    private async Task RunConnectionLoopAsync(long gen, AppConfig cfg, CancellationToken ct)
+    {
+        while (IsCurrentGen(gen) && !ct.IsCancellationRequested)
         {
+            ClientWebSocket? ws = null;
             try
             {
-                await ConnectOnceAsync(ct);
+                ws = await ConnectOnceAsync(gen, cfg, ct);
                 _reconnectAttempts = 0;
-                await ReceiveLoopAsync(ct);
+                await ReceiveLoopAsync(gen, cfg, ws, ct);
             }
             catch (OperationCanceledException)
             {
@@ -53,7 +68,7 @@ public sealed class GeminiLiveClient : IDisposable
             }
             catch (Exception ex)
             {
-                if (!_shouldRun || ct.IsCancellationRequested) break;
+                if (!IsCurrentGen(gen) || ct.IsCancellationRequested) break;
                 _isSetupComplete = false;
                 _reconnectAttempts++;
                 int delaySec = Math.Min(10, 2 * _reconnectAttempts);
@@ -63,12 +78,15 @@ public sealed class GeminiLiveClient : IDisposable
             }
             finally
             {
-                _isSetupComplete = false;
-                try { _ws?.Dispose(); } catch { }
-                _ws = null;
+                if (ReferenceEquals(_activeWs, ws))
+                {
+                    _isSetupComplete = false;
+                    _activeWs = null;
+                }
+                try { ws?.Dispose(); } catch { }
             }
 
-            if (_shouldRun && !ct.IsCancellationRequested)
+            if (IsCurrentGen(gen) && !ct.IsCancellationRequested)
             {
                 StatusChanged?.Invoke("connecting", "正在自动重连...");
                 try { await Task.Delay(1200, ct); }
@@ -77,33 +95,42 @@ public sealed class GeminiLiveClient : IDisposable
         }
     }
 
-    private async Task ConnectOnceAsync(CancellationToken ct)
+    private async Task<ClientWebSocket> ConnectOnceAsync(long gen, AppConfig cfg, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(_config.ApiKey))
+        if (string.IsNullOrWhiteSpace(cfg.ApiKey))
             throw new InvalidOperationException("未配置 Gemini API Key，请点击右上角设置填写。");
 
-        StatusChanged?.Invoke("connecting", "正在连接 Gemini Live...");
+        if (IsCurrentGen(gen))
+            StatusChanged?.Invoke("connecting", "正在连接 Gemini Live...");
 
-        _ws = new ClientWebSocket();
-        _ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+        var ws = new ClientWebSocket();
+        ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
 
-        if (!string.IsNullOrWhiteSpace(_config.ProxyUrl))
+        if (!string.IsNullOrWhiteSpace(cfg.ProxyUrl))
         {
-            _ws.Options.Proxy = new WebProxy(_config.ProxyUrl.Trim());
+            ws.Options.Proxy = new WebProxy(cfg.ProxyUrl.Trim());
         }
 
-        string apiKey = Uri.EscapeDataString(_config.ApiKey.Trim());
+        string apiKey = Uri.EscapeDataString(cfg.ApiKey.Trim());
         var uri = new Uri($"wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key={apiKey}");
 
         using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         connectCts.CancelAfter(TimeSpan.FromSeconds(15));
-        await _ws.ConnectAsync(uri, connectCts.Token);
+        await ws.ConnectAsync(uri, connectCts.Token);
 
-        string modelName = _config.Model.Trim();
+        if (!IsCurrentGen(gen) || ct.IsCancellationRequested)
+        {
+            ws.Dispose();
+            throw new OperationCanceledException();
+        }
+
+        _activeWs = ws;
+
+        string modelName = cfg.Model.Trim();
         if (!modelName.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
             modelName = "models/" + modelName;
 
-        string targetLang = string.IsNullOrWhiteSpace(_config.TargetLanguage) ? "简体中文" : _config.TargetLanguage;
+        string targetLang = string.IsNullOrWhiteSpace(cfg.TargetLanguage) ? "简体中文" : cfg.TargetLanguage;
         string systemPrompt = BuildSystemPrompt(targetLang);
         string speechLangCode = MapSpeechLanguageCode(targetLang);
 
@@ -128,23 +155,15 @@ public sealed class GeminiLiveClient : IDisposable
             ["contextWindowCompression"] = new Dictionary<string, object>
             {
                 ["slidingWindow"] = new Dictionary<string, object>()
-            }
+            },
+            ["sessionResumption"] = !string.IsNullOrWhiteSpace(_resumptionHandle)
+                ? new Dictionary<string, object> { ["handle"] = _resumptionHandle }
+                : new Dictionary<string, object>()
         };
 
-        if (!string.IsNullOrWhiteSpace(_resumptionHandle))
-        {
-            setupObj["sessionResumption"] = new Dictionary<string, object>
-            {
-                ["handle"] = _resumptionHandle
-            };
-        }
-        else
-        {
-            setupObj["sessionResumption"] = new Dictionary<string, object>();
-        }
-
         var payload = JsonSerializer.Serialize(new Dictionary<string, object> { ["setup"] = setupObj });
-        await SendTextRawAsync(payload, ct);
+        await SendTextRawAsync(ws, payload, ct);
+        return ws;
     }
 
     private static string MapSpeechLanguageCode(string targetLang) => targetLang switch
@@ -159,44 +178,46 @@ public sealed class GeminiLiveClient : IDisposable
 
     private static string BuildSystemPrompt(string targetLang) => targetLang switch
     {
-        "简体中文" => "Translate all speech into Simplified Chinese (zh-CN).",
-        "繁體中文" => "Translate all speech into Traditional Chinese (zh-TW).",
-        "日本語" => "Translate all speech into Japanese (ja-JP).",
-        "한국어" => "Translate all speech into Korean (ko-KR).",
-        "English" => "Translate all speech into English (en-US).",
-        _ => $"Translate all speech into {targetLang}."
+        "简体中文" => "Translate all speech directly into Simplified Chinese (zh-CN). Output ONLY Simplified Chinese, never English.",
+        "繁體中文" => "Translate all speech directly into Traditional Chinese (zh-TW). Output ONLY Traditional Chinese, never English.",
+        "日本語" => "Translate all speech directly into Japanese (ja-JP). Output ONLY Japanese, never English.",
+        "한국어" => "Translate all speech directly into Korean (ko-KR). Output ONLY Korean, never English.",
+        "English" => "Translate all speech directly into English (en-US). Output ONLY English.",
+        _ => $"Translate all speech directly into {targetLang}. Output ONLY {targetLang}."
     };
 
-    private async Task ReceiveLoopAsync(CancellationToken ct)
+    private async Task ReceiveLoopAsync(long gen, AppConfig cfg, ClientWebSocket ws, CancellationToken ct)
     {
         var buffer = new byte[65536];
         using var ms = new MemoryStream();
 
-        while (_ws != null && _ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+        while (ws.State == WebSocketState.Open && IsCurrentGen(gen) && !ct.IsCancellationRequested)
         {
             ms.SetLength(0);
             WebSocketReceiveResult result;
             do
             {
-                result = await _ws.ReceiveAsync(buffer, ct);
+                result = await ws.ReceiveAsync(buffer, ct);
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
-                    string reason = _ws.CloseStatusDescription ?? "";
+                    string reason = ws.CloseStatusDescription ?? "";
                     if (!string.IsNullOrWhiteSpace(reason))
-                        throw new Exception($"服务端断开 ({_ws.CloseStatus}): {reason}");
+                        throw new Exception($"服务端断开 ({ws.CloseStatus}): {reason}");
                     return;
                 }
                 ms.Write(buffer, 0, result.Count);
             } while (!result.EndOfMessage);
 
-            if (ms.Length == 0) continue;
+            if (ms.Length == 0 || !IsCurrentGen(gen)) continue;
             string json = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-            HandleServerJson(json);
+            HandleServerJson(gen, cfg, json);
         }
     }
 
-    private void HandleServerJson(string json)
+    private void HandleServerJson(long gen, AppConfig cfg, string json)
     {
+        if (!IsCurrentGen(gen)) return;
+
         try
         {
             using var doc = JsonDocument.Parse(json);
@@ -205,7 +226,7 @@ public sealed class GeminiLiveClient : IDisposable
             if (root.TryGetProperty("setupComplete", out _))
             {
                 _isSetupComplete = true;
-                StatusChanged?.Invoke("connected", $"实时多语种监听中 → {_config.TargetLanguage}");
+                StatusChanged?.Invoke("connected", $"实时多语种监听中 → {cfg.TargetLanguage}");
                 return;
             }
 
@@ -246,25 +267,28 @@ public sealed class GeminiLiveClient : IDisposable
 
     public async Task SendAudioPcm16kAsync(byte[] pcmBytes)
     {
-        if (!IsConnected || _ws == null || _cts == null || _cts.IsCancellationRequested) return;
+        var ws = _activeWs;
+        var cts = _cts;
+        if (!_isSetupComplete || ws == null || ws.State != WebSocketState.Open || cts == null || cts.IsCancellationRequested)
+            return;
         try
         {
             string b64 = Convert.ToBase64String(pcmBytes);
             string json = $"{{\"realtimeInput\":{{\"audio\":{{\"mimeType\":\"audio/pcm;rate=16000\",\"data\":\"{b64}\"}}}}}}";
-            await SendTextRawAsync(json, _cts.Token);
+            await SendTextRawAsync(ws, json, cts.Token);
         }
         catch { }
     }
 
-    private async Task SendTextRawAsync(string text, CancellationToken ct)
+    private async Task SendTextRawAsync(ClientWebSocket ws, string text, CancellationToken ct)
     {
-        if (_ws == null || _ws.State != WebSocketState.Open) return;
+        if (ws.State != WebSocketState.Open) return;
         byte[] bytes = Encoding.UTF8.GetBytes(text);
         await _sendLock.WaitAsync(ct);
         try
         {
-            if (_ws != null && _ws.State == WebSocketState.Open)
-                await _ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct);
+            if (ws.State == WebSocketState.Open)
+                await ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct);
         }
         finally
         {
@@ -272,35 +296,55 @@ public sealed class GeminiLiveClient : IDisposable
         }
     }
 
-    public async Task StopAsync()
+    public Task StopAsync() => StopAsync(emitStopped: true);
+
+    private async Task StopAsync(bool emitStopped)
     {
-        _shouldRun = false;
+        Interlocked.Increment(ref _sessionGen);
         _isSetupComplete = false;
-        if (_cts != null)
+        _resumptionHandle = null;
+
+        var oldCts = _cts;
+        _cts = null;
+        if (oldCts != null)
         {
-            try { _cts.Cancel(); } catch { }
-            _cts.Dispose();
-            _cts = null;
+            try { oldCts.Cancel(); } catch { }
         }
-        if (_ws != null)
+
+        var oldWs = _activeWs;
+        _activeWs = null;
+        if (oldWs != null)
         {
             try
             {
-                if (_ws.State == WebSocketState.Open)
-                    await _ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "User stopped", CancellationToken.None);
+                if (oldWs.State == WebSocketState.Open)
+                {
+                    using var closeCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+                    await oldWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "Stopped", closeCts.Token);
+                }
             }
             catch { }
-            try { _ws.Dispose(); } catch { }
-            _ws = null;
+            try { oldWs.Dispose(); } catch { }
         }
-        StatusChanged?.Invoke("stopped", "已暂停");
+
+        var oldTask = _loopTask;
+        _loopTask = null;
+        if (oldTask != null)
+        {
+            try { await Task.WhenAny(oldTask, Task.Delay(800)); } catch { }
+        }
+
+        try { oldCts?.Dispose(); } catch { }
+
+        if (emitStopped)
+            StatusChanged?.Invoke("stopped", "已暂停");
     }
 
     public void Dispose()
     {
-        _shouldRun = false;
+        Interlocked.Increment(ref _sessionGen);
         try { _cts?.Cancel(); } catch { }
-        try { _ws?.Dispose(); } catch { }
+        try { _activeWs?.Dispose(); } catch { }
         _sendLock.Dispose();
     }
 }
