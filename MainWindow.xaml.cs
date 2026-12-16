@@ -378,7 +378,7 @@ public partial class MainWindow : Window
         OriginalText.Visibility = _config.ShowOriginal ? Visibility.Visible : Visibility.Collapsed;
         BilingualBtn.Content = _config.ShowOriginal ? "双语" : "单语";
         ModeBtn.Content = _config.TranslateMode == "dual" ? "混说" : "同传";
-        AudioSourceBtn.Content = _config.AudioSource == "both" ? "系统+麦" : "系统";
+        AudioSourceBtn.Content = FormatAudioSourceLabel(_config.AudioSource);
         LangBtn.Content = $"{_config.TargetLanguage} ▾";
 
         UpdateShieldButtonVisual();
@@ -435,7 +435,7 @@ public partial class MainWindow : Window
         _maxScrollLinesBack = 0;
         _turnEnded = true;
 
-        _audio.Start(includeMic: _config.AudioSource == "both");
+        _audio.Start(_config.AudioSource, _config.MicDeviceId);
         if (_config.TranslateMode == "dual")
             _textTranslator.Start(_config);
         else
@@ -503,15 +503,29 @@ public partial class MainWindow : Window
             await StartTranslationAsync();
     }
 
+    private static string FormatAudioSourceLabel(string src) => src switch
+    {
+        "mic" => "麦克风",
+        "both" => "系统+麦",
+        _ => "系统"
+    };
+
     private void AudioSourceBtn_Click(object sender, RoutedEventArgs e)
     {
-        _config.AudioSource = _config.AudioSource == "both" ? "system" : "both";
+        _config.AudioSource = _config.AudioSource switch
+        {
+            "system" => "mic",
+            "mic" => "both",
+            _ => "system"
+        };
         _config.Save();
-        AudioSourceBtn.Content = _config.AudioSource == "both" ? "系统+麦" : "系统";
+        string label = FormatAudioSourceLabel(_config.AudioSource);
+        AudioSourceBtn.Content = label;
         if (_isRunning)
         {
-            _audio.Start(includeMic: _config.AudioSource == "both");
-            SetStatus("connected", $"监听中 · {(_config.AudioSource == "both" ? "系统+麦" : _config.TargetLanguage)}");
+            _audio.Start(_config.AudioSource, _config.MicDeviceId);
+            string modeLabel = _config.TranslateMode == "dual" ? "混说" : "同传";
+            SetStatus("connected", $"{modeLabel} · {label} → {_config.TargetLanguage}");
         }
     }
 

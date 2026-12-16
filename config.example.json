@@ -7,6 +7,7 @@
   "Model": "gemini-4-live-translate",
   "TargetLanguage": "简体中文",
   "AudioSource": "system",
+  "MicDeviceId": "",
   "ShowOriginal": true,
   "ExcludeFromCapture": true,
   "FontSize": 22,

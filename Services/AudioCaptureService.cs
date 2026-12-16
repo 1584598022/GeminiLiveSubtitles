@@ -3,15 +3,20 @@ using NAudio.Wave;
 
 namespace GeminiLiveSubtitles.Services;
 
+public record MicDeviceItem(string Id, string Name)
+{
+    public override string ToString() => Name;
+}
+
 public sealed class AudioCaptureService : IDisposable
 {
     private const int TargetSampleRate = 16000;
     private const int ChunkSamples = 1600; // 100ms at 16kHz
-    private const double SilenceRmsThreshold = 0.0025;
-    private const int SilenceTailChunks = 25; // 2.5s of trailing silence so Gemini VAD finalizes utterance
+    private const double SilenceRmsThreshold = 0.0008;
+    private const int SilenceTailChunks = 25; // 2.5s of trailing silence
 
     private WasapiLoopbackCapture? _loopback;
-    private WaveInEvent? _mic;
+    private WasapiCapture? _mic;
     private readonly List<short> _sysBuffer = new(ChunkSamples * 4);
     private readonly List<short> _micBuffer = new(ChunkSamples * 4);
     private readonly object _lock = new();
@@ -22,62 +27,130 @@ public sealed class AudioCaptureService : IDisposable
     public event Action<double>? AudioLevelChanged;
     public event Action<string>? ErrorOccurred;
 
-    public void Start(bool includeMic)
+    public static List<MicDeviceItem> GetActiveMicrophones()
+    {
+        var list = new List<MicDeviceItem> { new("", "系统默认麦克风") };
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            var devices = enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active);
+            foreach (var dev in devices)
+            {
+                list.Add(new MicDeviceItem(dev.ID, dev.FriendlyName));
+                dev.Dispose();
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    public static MMDevice? ResolveMicDevice(string? deviceId)
+    {
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            if (!string.IsNullOrWhiteSpace(deviceId))
+            {
+                try
+                {
+                    var dev = enumerator.GetDevice(deviceId);
+                    if (dev.State == DeviceState.Active) return dev;
+                    dev.Dispose();
+                }
+                catch { }
+            }
+            return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+        }
+        catch
+        {
+            try
+            {
+                using var enumerator = new MMDeviceEnumerator();
+                return enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <param name="audioSource">"system", "mic", or "both"</param>
+    public void Start(string audioSource, string? micDeviceId = null)
     {
         Stop();
         _running = true;
         _silentChunksCount = SilenceTailChunks + 1;
 
-        try
-        {
-            _loopback = new WasapiLoopbackCapture();
-            var fmt = _loopback.WaveFormat;
-            _loopback.DataAvailable += (_, e) =>
-            {
-                if (!_running || e.BytesRecorded <= 0) return;
-                ProcessInputBuffer(e.Buffer, e.BytesRecorded, fmt, _sysBuffer, emitDirectly: !includeMic);
-            };
-            _loopback.RecordingStopped += (_, e) =>
-            {
-                if (e.Exception != null && _running)
-                    ErrorOccurred?.Invoke($"系统音频捕获中断: {e.Exception.Message}");
-            };
-            _loopback.StartRecording();
-        }
-        catch (Exception ex)
-        {
-            ErrorOccurred?.Invoke($"无法启动系统声音捕获: {ex.Message}");
-            Stop();
-            return;
-        }
+        bool useSys = audioSource is "system" or "both";
+        bool useMic = audioSource is "mic" or "both";
+        bool micActive = false;
 
-        if (includeMic)
+        if (useMic)
         {
             try
             {
-                _mic = new WaveInEvent
+                var micDev = ResolveMicDevice(micDeviceId);
+                if (micDev == null)
                 {
-                    WaveFormat = new WaveFormat(TargetSampleRate, 16, 1),
-                    BufferMilliseconds = 100
-                };
-                _mic.DataAvailable += (_, e) =>
+                    ErrorOccurred?.Invoke("未找到可用麦克风设备，请在设置中检查。");
+                    if (!useSys) { Stop(); return; }
+                }
+                else
                 {
-                    if (!_running || e.BytesRecorded <= 0) return;
-                    ProcessInputBuffer(e.Buffer, e.BytesRecorded, _mic.WaveFormat, _micBuffer, emitDirectly: false);
-                    FlushMixedChunks();
-                };
-                _mic.StartRecording();
+                    _mic = new WasapiCapture(micDev, useEventSync: true, audioBufferMillisecondsLength: 100);
+                    var micFmt = _mic.WaveFormat;
+                    _mic.DataAvailable += (_, e) =>
+                    {
+                        if (!_running || e.BytesRecorded <= 0) return;
+                        ProcessInputBuffer(e.Buffer, e.BytesRecorded, micFmt, _micBuffer, emitDirectly: !useSys);
+                        if (useSys)
+                            FlushMixedChunks();
+                    };
+                    _mic.RecordingStopped += (_, e) =>
+                    {
+                        if (e.Exception != null && _running)
+                            ErrorOccurred?.Invoke($"麦克风捕获中断: {e.Exception.Message}");
+                    };
+                    _mic.StartRecording();
+                    micActive = true;
+                }
             }
             catch (Exception ex)
             {
-                ErrorOccurred?.Invoke($"麦克风启动失败（已仅使用系统声音）: {ex.Message}");
+                ErrorOccurred?.Invoke($"麦克风启动失败: {ex.Message}");
+                if (!useSys) { Stop(); return; }
+            }
+        }
+
+        if (useSys)
+        {
+            try
+            {
+                _loopback = new WasapiLoopbackCapture();
+                var sysFmt = _loopback.WaveFormat;
+                _loopback.DataAvailable += (_, e) =>
+                {
+                    if (!_running || e.BytesRecorded <= 0) return;
+                    ProcessInputBuffer(e.Buffer, e.BytesRecorded, sysFmt, _sysBuffer, emitDirectly: !micActive);
+                };
+                _loopback.RecordingStopped += (_, e) =>
+                {
+                    if (e.Exception != null && _running)
+                        ErrorOccurred?.Invoke($"系统音频捕获中断: {e.Exception.Message}");
+                };
+                _loopback.StartRecording();
+            }
+            catch (Exception ex)
+            {
+                ErrorOccurred?.Invoke($"无法启动系统声音捕获: {ex.Message}");
+                if (!micActive) { Stop(); return; }
             }
         }
     }
 
     private void ProcessInputBuffer(byte[] buffer, int bytesRecorded, WaveFormat fmt, List<short> targetList, bool emitDirectly)
     {
-        // Convert input bytes to mono float[] at original sample rate
         int channels = Math.Max(1, fmt.Channels);
         float[] mono;
 
@@ -109,6 +182,38 @@ public sealed class AudioCaptureService : IDisposable
                 mono[i] = sum / channels;
             }
         }
+        else if (fmt.BitsPerSample == 24)
+        {
+            int frameBytes = 3 * channels;
+            int frames = bytesRecorded / frameBytes;
+            mono = new float[frames];
+            for (int i = 0; i < frames; i++)
+            {
+                float sum = 0;
+                int offset = i * frameBytes;
+                for (int ch = 0; ch < channels; ch++)
+                {
+                    int o = offset + ch * 3;
+                    int sample = (buffer[o] << 8) | (buffer[o + 1] << 16) | (buffer[o + 2] << 24);
+                    sum += sample / 2147483648f;
+                }
+                mono[i] = sum / channels;
+            }
+        }
+        else if (fmt.BitsPerSample == 32 && fmt.Encoding == WaveFormatEncoding.Pcm)
+        {
+            int frameBytes = 4 * channels;
+            int frames = bytesRecorded / frameBytes;
+            mono = new float[frames];
+            for (int i = 0; i < frames; i++)
+            {
+                float sum = 0;
+                int offset = i * frameBytes;
+                for (int ch = 0; ch < channels; ch++)
+                    sum += BitConverter.ToInt32(buffer, offset + ch * 4) / 2147483648f;
+                mono[i] = sum / channels;
+            }
+        }
         else
         {
             return;
@@ -116,7 +221,6 @@ public sealed class AudioCaptureService : IDisposable
 
         if (mono.Length == 0) return;
 
-        // Resample to 16kHz using linear interpolation
         short[] resampled;
         if (fmt.SampleRate == TargetSampleRate)
         {
@@ -198,7 +302,6 @@ public sealed class AudioCaptureService : IDisposable
         else
         {
             _silentChunksCount++;
-            // Stop streaming after trailing silence so we don't waste API quota or trigger hallucinations
             if (_silentChunksCount > SilenceTailChunks)
                 return;
         }

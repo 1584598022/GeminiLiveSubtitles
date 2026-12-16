@@ -12,7 +12,8 @@ public class AppConfig
     public string TextTranslateModel { get; set; } = "gemini-2.5-flash-lite";
     public string Model { get; set; } = "gemini-4-live-translate";
     public string TargetLanguage { get; set; } = "简体中文";
-    public string AudioSource { get; set; } = "system"; // "system" or "both"
+    public string AudioSource { get; set; } = "system"; // "system", "mic", or "both"
+    public string MicDeviceId { get; set; } = ""; // empty = system default mic
     public bool ShowOriginal { get; set; } = true;
     public bool ExcludeFromCapture { get; set; } = true;
     public double FontSize { get; set; } = 22;

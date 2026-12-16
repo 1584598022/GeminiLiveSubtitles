@@ -1,7 +1,10 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using GeminiLiveSubtitles.Models;
+using GeminiLiveSubtitles.Services;
 using GeminiLiveSubtitles.Utils;
 
 namespace GeminiLiveSubtitles;
@@ -9,11 +12,16 @@ namespace GeminiLiveSubtitles;
 public partial class SettingsWindow : Window
 {
     private readonly AppConfig _config;
+    private readonly List<MicDeviceItem> _mics;
+    private string _selectedMicId;
+    private AudioCaptureService? _micPreview;
 
     public SettingsWindow(AppConfig config)
     {
         InitializeComponent();
         _config = config;
+        _selectedMicId = _config.MicDeviceId ?? "";
+        _mics = AudioCaptureService.GetActiveMicrophones();
 
         SourceInitialized += (_, _) => NativeMethods.ApplyCaptureExclusion(this, _config.ExcludeFromCapture);
 
@@ -26,8 +34,75 @@ public partial class SettingsWindow : Window
         TransColorBox.Text = string.IsNullOrWhiteSpace(_config.TranslatedColor) ? "#FFFFFF" : _config.TranslatedColor;
         OrigColorBox.Text = string.IsNullOrWhiteSpace(_config.OriginalColor) ? "#F0F2F5" : _config.OriginalColor;
         ExcludeCaptureBox.IsChecked = _config.ExcludeFromCapture;
+
+        PopulateMicMenu();
         UpdateLabels();
         UpdateColorPreviews();
+        StartMicPreview();
+    }
+
+    private void PopulateMicMenu()
+    {
+        MicListPanel.Children.Clear();
+        var itemStyle = Application.Current.FindResource("LangMenuItemBtn") as Style;
+
+        var selected = _mics.FirstOrDefault(m => m.Id == _selectedMicId) ?? _mics[0];
+        _selectedMicId = selected.Id;
+        MicSelectText.Text = selected.Name;
+
+        foreach (var mic in _mics)
+        {
+            var btn = new Button
+            {
+                Content = mic.Name,
+                Tag = mic,
+                Style = itemStyle
+            };
+            btn.Click += (_, _) =>
+            {
+                _selectedMicId = mic.Id;
+                MicSelectText.Text = mic.Name;
+                MicPopup.IsOpen = false;
+                StartMicPreview();
+            };
+            MicListPanel.Children.Add(btn);
+        }
+    }
+
+    private void StartMicPreview()
+    {
+        StopMicPreview();
+        _micPreview = new AudioCaptureService();
+        _micPreview.AudioLevelChanged += rms =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                double maxW = MicMeterTrack.ActualWidth > 0 ? MicMeterTrack.ActualWidth : 280;
+                double pct = Math.Min(1.0, rms * 16.0);
+                MicMeterFill.Width = pct * maxW;
+            });
+        };
+        _micPreview.Start("mic", _selectedMicId);
+    }
+
+    private void StopMicPreview()
+    {
+        try { _micPreview?.Dispose(); } catch { }
+        _micPreview = null;
+        if (MicMeterFill != null) MicMeterFill.Width = 0;
+    }
+
+    private void MicSelectBtn_Click(object sender, RoutedEventArgs e)
+    {
+        MicPopup.IsOpen = !MicPopup.IsOpen;
+        if (MicPopup.IsOpen && _config.ExcludeFromCapture)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (MicPopup.Child != null && PresentationSource.FromVisual(MicPopup.Child) is HwndSource src)
+                    NativeMethods.SetWindowDisplayAffinity(src.Handle, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
+            }, DispatcherPriority.Loaded);
+        }
     }
 
     private void UpdateLabels()
@@ -91,19 +166,27 @@ public partial class SettingsWindow : Window
         _config.ProxyUrl = ProxyBox.Text.Trim();
         _config.TextTranslateModel = string.IsNullOrWhiteSpace(TextModelBox.Text) ? "gemini-2.5-flash-lite" : TextModelBox.Text.Trim();
         _config.Model = string.IsNullOrWhiteSpace(ModelBox.Text) ? "gemini-4-live-translate" : ModelBox.Text.Trim();
+        _config.MicDeviceId = _selectedMicId;
         _config.FontSize = FontSizeSlider.Value;
         _config.BackgroundOpacity = OpacitySlider.Value;
         _config.TranslatedColor = TryParseColor(TransColorBox.Text, out _) ? TransColorBox.Text.Trim() : "#FFFFFF";
         _config.OriginalColor = TryParseColor(OrigColorBox.Text, out _) ? OrigColorBox.Text.Trim() : "#F0F2F5";
         _config.ExcludeFromCapture = ExcludeCaptureBox.IsChecked == true;
 
+        StopMicPreview();
         DialogResult = true;
         Close();
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e)
     {
+        StopMicPreview();
         DialogResult = false;
         Close();
+    }
+
+    private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        StopMicPreview();
     }
 }
