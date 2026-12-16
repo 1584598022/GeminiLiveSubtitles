@@ -10,7 +10,7 @@ public class AppConfig
     public string ProxyUrl { get; set; } = "http://127.0.0.1:10808";
     public string TranslateMode { get; set; } = "live"; // "live" (极速同传，默认) or "dual" (精准混说)
     public string TranscribeModel { get; set; } = "gemini-transcribe-live-1";
-    public string TextTranslateModel { get; set; } = "gemini-2.5-flash-lite";
+    public string TextTranslateModel { get; set; } = "gemini-3.5-flash-lite";
     public string Model { get; set; } = "gemini-4-live-translate";
     public string TargetLanguage { get; set; } = "简体中文";
     public string AudioSource { get; set; } = "system"; // "system", "mic", or "both"

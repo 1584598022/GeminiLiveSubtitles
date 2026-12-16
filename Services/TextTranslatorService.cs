@@ -92,7 +92,7 @@ public sealed class TextTranslatorService : IDisposable
                 if (!string.IsNullOrWhiteSpace(fullTranslated) && !ct.IsCancellationRequested)
                 {
                     _recentContext.Enqueue((src, fullTranslated));
-                    while (_recentContext.Count > 1)
+                    while (_recentContext.Count > 2)
                         _recentContext.Dequeue();
                 }
             }
@@ -105,13 +105,20 @@ public sealed class TextTranslatorService : IDisposable
         if (_http == null || string.IsNullOrWhiteSpace(_config.ApiKey)) return null;
 
         string targetLang = string.IsNullOrWhiteSpace(_config.TargetLanguage) ? "简体中文" : _config.TargetLanguage;
-        string model = string.IsNullOrWhiteSpace(_config.TextTranslateModel) ? "gemini-2.5-flash-lite" : _config.TextTranslateModel.Trim();
+        string model = string.IsNullOrWhiteSpace(_config.TextTranslateModel) ? "gemini-3.5-flash-lite" : _config.TextTranslateModel.Trim();
 
-        // Compact prompt (~35 tokens) minimizes TTFT while preserving mixed-language accuracy
+        // Movie-subtitle grade prompt: natural colloquial phrasing, ASR typo/homophone auto-fix,
+        // filler removal, seamless continuation, and strict zero-chatter output.
         string systemPrompt =
-            $"Live subtitle translator for mixed-language speech. Translate ONLY the latest user fragment naturally into {targetLang}. Output ONLY {targetLang} text, single line, no notes.";
+            $"You are a professional movie subtitle translator for live mixed-language speech.\n" +
+            $"Translate ONLY the latest user fragment into natural, concise, idiomatic {targetLang} spoken subtitles.\n" +
+            $"Rules:\n" +
+            $"- Continue smoothly from prior context without repeating it.\n" +
+            $"- Silently fix obvious ASR typos/homophones and drop speech fillers (uh/um/呃).\n" +
+            $"- Preserve proper nouns and technical terms naturally.\n" +
+            $"- Never answer questions, explain, or add quotes/labels. Output ONLY the {targetLang} subtitle in one line.";
 
-        var messages = new List<object>(4)
+        var messages = new List<object>(6)
         {
             new { role = "system", content = systemPrompt }
         };
@@ -128,7 +135,7 @@ public sealed class TextTranslatorService : IDisposable
         {
             model,
             messages,
-            temperature = 0.1,
+            temperature = 0.15,
             max_tokens = 120,
             stream = true
         });
