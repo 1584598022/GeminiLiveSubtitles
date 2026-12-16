@@ -12,15 +12,17 @@ public record MicDeviceItem(string Id, string Name)
 public sealed class AudioCaptureService : IDisposable
 {
     private const int TargetSampleRate = 16000;
-    private const int ChunkSamples = 1600; // 100ms at 16kHz
-    private const double SilenceRmsThreshold = 0.0008;
-    private const int SilenceTailChunks = 25; // 2.5s of trailing silence
+    private const int ChunkSamples = 800; // 50ms at 16kHz for lower local capture latency
+    private const double SilenceRmsThreshold = 0.0006;
+    private const int SilenceTailChunks = 50; // 2.5s of trailing silence (50 * 50ms)
+    private const int PreRollChunks = 2; // 100ms pre-roll so soft initial consonants are never clipped
 
     private WasapiLoopbackCapture? _loopback;
     private WasapiCapture? _mic;
-    private readonly List<short> _sysBuffer = new(ChunkSamples * 4);
-    private readonly List<short> _micBuffer = new(ChunkSamples * 4);
+    private readonly List<short> _sysBuffer = new(ChunkSamples * 8);
+    private readonly List<short> _micBuffer = new(ChunkSamples * 8);
     private readonly short[] _emitChunk = new short[ChunkSamples];
+    private readonly Queue<byte[]> _preRoll = new(PreRollChunks + 1);
     private readonly object _lock = new();
     private int _silentChunksCount = SilenceTailChunks + 1;
     private bool _running;
@@ -100,7 +102,7 @@ public sealed class AudioCaptureService : IDisposable
                 }
                 else
                 {
-                    _mic = new WasapiCapture(micDev, useEventSync: true, audioBufferMillisecondsLength: 100);
+                    _mic = new WasapiCapture(micDev, useEventSync: true, audioBufferMillisecondsLength: 40);
                     var micFmt = _mic.WaveFormat;
                     _mic.DataAvailable += (_, e) =>
                     {
@@ -312,13 +314,26 @@ public sealed class AudioCaptureService : IDisposable
 
         if (rms >= SilenceRmsThreshold)
         {
+            if (_silentChunksCount > SilenceTailChunks && _preRoll.Count > 0)
+            {
+                // Flush 100ms pre-roll immediately on voice onset so initial soft consonants aren't clipped
+                while (_preRoll.Count > 0)
+                    PcmChunkReady?.Invoke(_preRoll.Dequeue(), rms);
+            }
             _silentChunksCount = 0;
         }
         else
         {
             _silentChunksCount++;
             if (_silentChunksCount > SilenceTailChunks)
+            {
+                var pre = new byte[samples.Length * 2];
+                Buffer.BlockCopy(samples, 0, pre, 0, pre.Length);
+                _preRoll.Enqueue(pre);
+                while (_preRoll.Count > PreRollChunks)
+                    _preRoll.Dequeue();
                 return;
+            }
         }
 
         var bytes = new byte[samples.Length * 2];
@@ -347,6 +362,7 @@ public sealed class AudioCaptureService : IDisposable
         {
             _sysBuffer.Clear();
             _micBuffer.Clear();
+            _preRoll.Clear();
         }
     }
 

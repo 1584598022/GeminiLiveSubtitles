@@ -53,8 +53,8 @@ public sealed class GeminiLiveClient : IDisposable
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
 
-        // Bounded drop-oldest queue (~1.2s max) so network jitter never builds lag or piles up tasks
-        _audioSendQueue = Channel.CreateBounded<AudioPacket>(new BoundedChannelOptions(12)
+        // Bounded drop-oldest queue (~1.2s max at 50ms chunks) so network jitter never builds lag or piles up tasks
+        _audioSendQueue = Channel.CreateBounded<AudioPacket>(new BoundedChannelOptions(24)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
@@ -171,20 +171,20 @@ public sealed class GeminiLiveClient : IDisposable
                         activeChunksSinceFlush++;
                         speechRmsEma = speechRmsEma * 0.75 + rms * 0.25;
 
-                        if (activeChunksSinceFlush >= 14)
+                        if (activeChunksSinceFlush >= 28)
                         {
-                            // Hard 1.4s cap during rapid nonstop speech
+                            // Hard 1.4s cap during rapid nonstop speech (28 * 50ms)
                             shouldFlushDual = true;
                         }
-                        else if (activeChunksSinceFlush >= 9 && rms < speechRmsEma * 0.45)
+                        else if (activeChunksSinceFlush >= 18 && rms < speechRmsEma * 0.45)
                         {
-                            // Brief micro-pause / word boundary after >=0.9s of speech
+                            // Brief micro-pause / word boundary after >=0.9s of speech (18 * 50ms)
                             shouldFlushDual = true;
                         }
                     }
-                    else if (activeChunksSinceFlush >= 3)
+                    else if (activeChunksSinceFlush >= 6)
                     {
-                        // Speaker paused after >=0.3s of speech: flush immediately
+                        // Speaker paused after >=0.3s of speech (6 * 50ms): flush immediately
                         shouldFlushDual = true;
                     }
                 }
