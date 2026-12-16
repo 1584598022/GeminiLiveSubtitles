@@ -105,9 +105,28 @@
                                LineHeight="22"
                                TextWrapping="NoWrap"
                                TextAlignment="Center"
-                               Margin="4,2,4,4">
+                               Margin="4,2,4,3">
                         <TextBlock.Effect>
                             <DropShadowEffect Color="Black" BlurRadius="3" ShadowDepth="1.5" Opacity="0.95" RenderingBias="Performance"/>
+                        </TextBlock.Effect>
+                    </TextBlock>
+
+                    <!-- Dimmed previous sentence/clause anchor in movie mode for effortless reading continuity -->
+                    <TextBlock x:Name="PrevTranslatedText"
+                               Text=""
+                               Visibility="Collapsed"
+                               Opacity="0.54"
+                               Foreground="#E4E4E7"
+                               FontSize="16"
+                               FontWeight="Normal"
+                               FontFamily="Segoe UI, Microsoft YaHei UI"
+                               LineStackingStrategy="BlockLineHeight"
+                               LineHeight="22"
+                               TextWrapping="NoWrap"
+                               TextAlignment="Center"
+                               Margin="8,0,8,2">
+                        <TextBlock.Effect>
+                            <DropShadowEffect Color="Black" BlurRadius="3" ShadowDepth="1" Opacity="0.9" RenderingBias="Performance"/>
                         </TextBlock.Effect>
                     </TextBlock>
 
@@ -121,7 +140,7 @@
                                LineHeight="32"
                                TextWrapping="NoWrap"
                                TextAlignment="Center"
-                               Margin="4,2,4,2">
+                               Margin="4,1,4,2">
                         <TextBlock.Effect>
                             <DropShadowEffect Color="Black" BlurRadius="4" ShadowDepth="1.5" Opacity="0.98" RenderingBias="Performance"/>
                         </TextBlock.Effect>

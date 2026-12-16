@@ -30,6 +30,7 @@ public partial class MainWindow : Window
     private readonly List<string> _transSentences = new();
     private bool _origSentenceClosed = true;
     private bool _transSentenceClosed = true;
+    private bool _showPrevTransAnchor;
     private DateTime _lastOrigDeltaAt = DateTime.MinValue;
     private DateTime _lastTransDeltaAt = DateTime.MinValue;
     private int _origSentenceBack;
@@ -73,6 +74,7 @@ public partial class MainWindow : Window
 
             _origSentenceClosed = true;
             _transSentenceClosed = true;
+            _showPrevTransAnchor = false;
             var fadeOut = new DoubleAnimation(0.0, TimeSpan.FromMilliseconds(380))
             {
                 EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
@@ -164,7 +166,7 @@ public partial class MainWindow : Window
                     if (_currentInput.Length > 6000)
                         _currentInput.Remove(0, _currentInput.Length - 4000);
 
-                    bool startedNew = AppendToSentenceHistory(_origSentences, ref _origSentenceClosed, ref _lastOrigDeltaAt, cleaned, forceNew: false);
+                    bool startedNew = AppendToSentenceHistory(_origSentences, ref _origSentenceClosed, ref _lastOrigDeltaAt, cleaned, forceNew: false, out _);
                     if (startedNew && _origSentenceBack > 0)
                         _origSentenceBack = Math.Min(_origSentences.Count - 1, _origSentenceBack + 1);
                     RenderOriginalSubtitle(animateNewSentence: startedNew);
@@ -174,7 +176,6 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                bool turnBreak = _turnEnded;
                 if (_turnEnded && _currentInput.Length > 0 && NeedsSpaceBetween(_currentInput[^1], cleaned[0]))
                     _currentInput.Append(' ');
                 _turnEnded = false;
@@ -183,7 +184,7 @@ public partial class MainWindow : Window
                 if (_currentInput.Length > 6000)
                     _currentInput.Remove(0, _currentInput.Length - 4000);
 
-                bool newOrig = AppendToSentenceHistory(_origSentences, ref _origSentenceClosed, ref _lastOrigDeltaAt, cleaned, forceNew: turnBreak);
+                bool newOrig = AppendToSentenceHistory(_origSentences, ref _origSentenceClosed, ref _lastOrigDeltaAt, cleaned, forceNew: false, out _);
                 if (newOrig && _origSentenceBack > 0)
                     _origSentenceBack = Math.Min(_origSentences.Count - 1, _origSentenceBack + 1);
                 RenderOriginalSubtitle(animateNewSentence: newOrig);
@@ -204,9 +205,13 @@ public partial class MainWindow : Window
                 if (_currentOutput.Length > 6000)
                     _currentOutput.Remove(0, _currentOutput.Length - 4000);
 
-                bool newTrans = AppendToSentenceHistory(_transSentences, ref _transSentenceClosed, ref _lastTransDeltaAt, delta, forceNew: false);
-                if (newTrans && _transSentenceBack > 0)
-                    _transSentenceBack = Math.Min(_transSentences.Count - 1, _transSentenceBack + 1);
+                bool newTrans = AppendToSentenceHistory(_transSentences, ref _transSentenceClosed, ref _lastTransDeltaAt, delta, forceNew: false, out bool hadLongPause);
+                if (newTrans)
+                {
+                    _showPrevTransAnchor = !hadLongPause && _transSentences.Count > 1;
+                    if (_transSentenceBack > 0)
+                        _transSentenceBack = Math.Min(_transSentences.Count - 1, _transSentenceBack + 1);
+                }
                 RenderTranslatedSubtitle(animateNewSentence: newTrans);
             });
         };
@@ -226,16 +231,19 @@ public partial class MainWindow : Window
 
                 WakeSubtitles();
 
-                bool turnBreak = _turnEnded;
                 _turnEnded = false;
                 _currentOutput.Append(cleaned);
 
                 if (_currentOutput.Length > 6000)
                     _currentOutput.Remove(0, _currentOutput.Length - 4000);
 
-                bool newTrans = AppendToSentenceHistory(_transSentences, ref _transSentenceClosed, ref _lastTransDeltaAt, cleaned, forceNew: turnBreak);
-                if (newTrans && _transSentenceBack > 0)
-                    _transSentenceBack = Math.Min(_transSentences.Count - 1, _transSentenceBack + 1);
+                bool newTrans = AppendToSentenceHistory(_transSentences, ref _transSentenceClosed, ref _lastTransDeltaAt, cleaned, forceNew: false, out bool hadLongPause);
+                if (newTrans)
+                {
+                    _showPrevTransAnchor = !hadLongPause && _transSentences.Count > 1;
+                    if (_transSentenceBack > 0)
+                        _transSentenceBack = Math.Min(_transSentences.Count - 1, _transSentenceBack + 1);
+                }
                 RenderTranslatedSubtitle(animateNewSentence: newTrans);
             });
         };
@@ -245,8 +253,12 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() =>
             {
                 _turnEnded = true;
-                _origSentenceClosed = true;
-                _transSentenceClosed = true;
+                // Only close a sentence on TurnCompleted if it already ended with real sentence punctuation;
+                // mid-sentence breathing pauses should stay joined as one coherent sentence.
+                if (_origSentences.Count > 0 && EndsWithSentenceEnd(_origSentences[^1]))
+                    _origSentenceClosed = true;
+                if (_transSentences.Count > 0 && EndsWithSentenceEnd(_transSentences[^1]))
+                    _transSentenceClosed = true;
             });
         };
     }
@@ -348,18 +360,38 @@ public partial class MainWindow : Window
         return IsTerminalPunctuation(t[i]) && !IsDecimalOrEllipsisDot(t, i);
     }
 
+    private static bool IsTinyInterjection(string s)
+    {
+        string t = s.Trim();
+        if (t.Length == 0) return true;
+        int cjkCount = 0;
+        foreach (char c in t)
+            if (IsCjkChar(c)) cjkCount++;
+        // e.g. "好的。" / "嗯。" / "Yeah." — keep attached to the immediate continuation instead of flashing alone
+        return cjkCount > 0 ? t.Length <= 5 : t.Length <= 12;
+    }
+
     private static bool AppendToSentenceHistory(
         List<string> sentences,
         ref bool sentenceClosed,
         ref DateTime lastDeltaAt,
         string incoming,
-        bool forceNew)
+        bool forceNew,
+        out bool hadLongPause)
     {
         bool startedNew = false;
         var now = DateTime.UtcNow;
+        double gapSec = lastDeltaAt == DateTime.MinValue ? 0 : (now - lastDeltaAt).TotalSeconds;
+        hadLongPause = lastDeltaAt != DateTime.MinValue && gapSec >= 8.0;
 
-        if (forceNew || (sentences.Count > 0 && !sentenceClosed && lastDeltaAt != DateTime.MinValue && (now - lastDeltaAt).TotalSeconds >= 2.2))
+        // Only split an unpunctuated sentence after a genuine >=3.8s silence pause
+        if (forceNew || (sentences.Count > 0 && !sentenceClosed && lastDeltaAt != DateTime.MinValue && gapSec >= 3.8))
             sentenceClosed = true;
+
+        // If the previous "sentence" was just a tiny interjection ("好的。" / "Yeah.") and speech continues right away,
+        // keep it together with the main clause so the viewer has full context.
+        if (sentenceClosed && !forceNew && sentences.Count > 0 && gapSec < 1.8 && IsTinyInterjection(sentences[^1]))
+            sentenceClosed = false;
 
         lastDeltaAt = now;
 
@@ -386,7 +418,7 @@ public partial class MainWindow : Window
                 sentences[^1] = joined;
             }
 
-            if (EndsWithSentenceEnd(piece))
+            if (EndsWithSentenceEnd(piece) && !IsTinyInterjection(sentences[^1]))
                 sentenceClosed = true;
         }
 
@@ -475,15 +507,58 @@ public partial class MainWindow : Window
             if (_transSentences.Count == 0)
             {
                 _transSentenceBack = 0;
+                PrevTranslatedText.Text = "";
+                PrevTranslatedText.Visibility = Visibility.Collapsed;
                 return;
             }
 
-            int movieTransMaxLines = Math.Clamp(transMaxLines, 1, 2);
-            bool pageFlipped = RenderMovieSentence(_transSentences, TranslatedText, availW, movieTransMaxLines, ref _transSentenceBack);
+            // Check if window has enough vertical room to display the dimmed 1-line previous context anchor
+            double origH = _config.ShowOriginal ? OriginalText.LineHeight + 6 : 0;
+            double prevH = PrevTranslatedText.LineHeight + 4;
+            double trans1H = TranslatedText.LineHeight + 4;
+            double availH = Math.Max(trans1H, SubtitleArea.ActualHeight - 4);
+            bool canShowPrevAnchor = (availH - origH) >= (prevH + trans1H);
+
+            int idxBefore = Math.Clamp(_transSentences.Count - 1 - _transSentenceBack, 0, _transSentences.Count - 1);
+            bool wantPrevAnchor = canShowPrevAnchor && idxBefore > 0 && (_transSentenceBack > 0 || _showPrevTransAnchor);
+
+            int movieTransMaxLines = wantPrevAnchor
+                ? Math.Clamp((int)Math.Floor((availH - origH - prevH) / Math.Max(16, TranslatedText.LineHeight)), 1, 2)
+                : Math.Clamp(transMaxLines, 1, 2);
+
+            bool pageFlipped = RenderMovieSentence(_transSentences, TranslatedText, availW, movieTransMaxLines, ref _transSentenceBack, slideByOneLine: true);
+            if (pageFlipped)
+                _showPrevTransAnchor = true;
+
+            int idx = Math.Clamp(_transSentences.Count - 1 - _transSentenceBack, 0, _transSentences.Count - 1);
+            if (canShowPrevAnchor && idx > 0 && (_transSentenceBack > 0 || _showPrevTransAnchor))
+            {
+                string prevSent = _transSentences[idx - 1].Trim();
+                if (!string.IsNullOrEmpty(prevSent))
+                {
+                    var prevLines = WrapIntoWholeLines(prevSent, PrevTranslatedText, availW);
+                    PrevTranslatedText.Text = prevLines.Count > 0 ? prevLines[^1] : "";
+                    PrevTranslatedText.Visibility = string.IsNullOrEmpty(PrevTranslatedText.Text) ? Visibility.Collapsed : Visibility.Visible;
+                }
+                else
+                {
+                    PrevTranslatedText.Text = "";
+                    PrevTranslatedText.Visibility = Visibility.Collapsed;
+                }
+            }
+            else
+            {
+                PrevTranslatedText.Text = "";
+                PrevTranslatedText.Visibility = Visibility.Collapsed;
+            }
+
             if ((animateNewSentence || pageFlipped) && _transSentenceBack == 0)
                 AnimateSentenceSwap(TranslatedText);
             return;
         }
+
+        PrevTranslatedText.Text = "";
+        PrevTranslatedText.Visibility = Visibility.Collapsed;
 
         string raw = _currentOutput.ToString().Trim();
         if (string.IsNullOrEmpty(raw))
@@ -499,7 +574,7 @@ public partial class MainWindow : Window
             _scrollLinesBack = _maxScrollLinesBack;
     }
 
-    private bool RenderMovieSentence(List<string> sentences, TextBlock tb, double availW, int maxLines, ref int sentenceBack)
+    private bool RenderMovieSentence(List<string> sentences, TextBlock tb, double availW, int maxLines, ref int sentenceBack, bool slideByOneLine = false)
     {
         bool pageFlipped = false;
         sentenceBack = Math.Clamp(sentenceBack, 0, Math.Max(0, sentences.Count - 1));
@@ -514,11 +589,13 @@ public partial class MainWindow : Window
         var lines = WrapIntoWholeLines(sentence, tb, availW);
 
         // If a run-on live sentence exceeds movie subtitle height (e.g. >2 lines without punctuation),
-        // cleanly archive the completed first lines as a history card and flip to a fresh subtitle card!
+        // slide smoothly: archive the oldest line into the dimmed upper context card while keeping
+        // the continuing line(s) right below so the viewer never loses the subject or context!
         if (sentenceBack == 0 && lines.Count > maxLines)
         {
-            string archived = JoinLinesSmart(lines.GetRange(0, maxLines));
-            string remainder = JoinLinesSmart(lines.GetRange(maxLines, lines.Count - maxLines));
+            int archiveCount = slideByOneLine ? 1 : maxLines;
+            string archived = JoinLinesSmart(lines.GetRange(0, archiveCount));
+            string remainder = JoinLinesSmart(lines.GetRange(archiveCount, lines.Count - archiveCount));
             if (!string.IsNullOrWhiteSpace(archived) && !string.IsNullOrWhiteSpace(remainder))
             {
                 sentences[^1] = archived;
@@ -708,7 +785,11 @@ public partial class MainWindow : Window
     {
         TranslatedText.FontSize = Math.Clamp(_config.FontSize, 14, 42);
         TranslatedText.LineHeight = Math.Ceiling(TranslatedText.FontSize * 1.48);
-        TranslatedText.Foreground = ParseBrushOrDefault(_config.TranslatedColor, Colors.White);
+        var transBrush = ParseBrushOrDefault(_config.TranslatedColor, Colors.White);
+        TranslatedText.Foreground = transBrush;
+        PrevTranslatedText.FontSize = Math.Max(13, Math.Round(TranslatedText.FontSize * 0.76));
+        PrevTranslatedText.LineHeight = Math.Ceiling(PrevTranslatedText.FontSize * 1.42);
+        PrevTranslatedText.Foreground = transBrush;
         OriginalText.FontSize = Math.Max(13, Math.Round(TranslatedText.FontSize * 0.68));
         OriginalText.LineHeight = Math.Ceiling(OriginalText.FontSize * 1.45);
         OriginalText.Foreground = ParseBrushOrDefault(_config.OriginalColor, Color.FromRgb(0xF0, 0xF2, 0xF5));
@@ -765,6 +846,8 @@ public partial class MainWindow : Window
         _isRunning = true;
         StartStopBtn.Content = "暂停";
         OriginalText.Text = "";
+        PrevTranslatedText.Text = "";
+        PrevTranslatedText.Visibility = Visibility.Collapsed;
         TranslatedText.Text = "";
         _currentInput.Clear();
         _currentOutput.Clear();
@@ -772,6 +855,7 @@ public partial class MainWindow : Window
         _transSentences.Clear();
         _origSentenceClosed = true;
         _transSentenceClosed = true;
+        _showPrevTransAnchor = false;
         _lastOrigDeltaAt = DateTime.MinValue;
         _lastTransDeltaAt = DateTime.MinValue;
         _origSentenceBack = 0;
