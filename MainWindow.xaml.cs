@@ -1,0 +1,486 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using GeminiLiveSubtitles.Models;
+using GeminiLiveSubtitles.Services;
+using GeminiLiveSubtitles.Utils;
+
+namespace GeminiLiveSubtitles;
+
+public partial class MainWindow : Window
+{
+    private readonly AppConfig _config;
+    private readonly AudioCaptureService _audio = new();
+    private readonly GeminiLiveClient _gemini = new();
+    private readonly DispatcherTimer _hideTimer;
+
+    private readonly StringBuilder _currentInput = new();
+    private readonly StringBuilder _currentOutput = new();
+    private bool _turnEnded = true;
+    private bool _isRunning;
+    private bool _isHoverUiVisible;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _config = AppConfig.Load();
+
+        _hideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
+        _hideTimer.Tick += (_, _) =>
+        {
+            _hideTimer.Stop();
+            if (!IsMouseOver && !LangPopup.IsOpen)
+                SetChromeVisible(false);
+        };
+
+        SourceInitialized += (_, _) => ApplyCaptureProtection();
+        SizeChanged += (_, _) => RefreshDisplayedSubtitles();
+
+        RestoreWindowBounds();
+        ApplyVisualConfig();
+        WireEvents();
+
+        // Briefly show minimal chrome on startup for 2.2s so user knows where the bar sits, then fade to pure subtitles
+        SetChromeVisible(true);
+        var startupFade = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2200) };
+        startupFade.Tick += (_, _) =>
+        {
+            startupFade.Stop();
+            if (!IsMouseOver && !LangPopup.IsOpen)
+                SetChromeVisible(false);
+        };
+        startupFade.Start();
+
+        Loaded += async (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(_config.ApiKey))
+            {
+                await StartTranslationAsync();
+            }
+            else
+            {
+                SetChromeVisible(true);
+                TranslatedText.Text = "鼠标悬停点「设置」填入 Gemini API Key";
+            }
+        };
+    }
+
+    private void WireEvents()
+    {
+        _audio.PcmChunkReady += pcm =>
+        {
+            _ = _gemini.SendAudioPcm16kAsync(pcm);
+        };
+
+        _audio.ErrorOccurred += msg =>
+        {
+            Dispatcher.BeginInvoke(() => SetStatus("error", msg));
+        };
+
+        _gemini.StatusChanged += (state, msg) =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                string shortMsg = state switch
+                {
+                    "connected" => $"监听中 · {_config.TargetLanguage}",
+                    "connecting" => "连接中...",
+                    "stopped" => "已暂停",
+                    _ => msg
+                };
+                SetStatus(state, shortMsg);
+                if (state == "connected" && string.IsNullOrEmpty(_currentOutput.ToString()))
+                    TranslatedText.Text = "";
+            });
+        };
+
+        _gemini.InputTranscriptDelta += delta =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                string cleaned = CleanControlTokens(delta);
+                if (string.IsNullOrEmpty(cleaned)) return;
+
+                if (_turnEnded && _currentInput.Length > 0 && !char.IsWhiteSpace(_currentInput[^1]) && !char.IsWhiteSpace(cleaned[0]))
+                    _currentInput.Append(' ');
+                _turnEnded = false;
+                _currentInput.Append(cleaned);
+
+                if (_currentInput.Length > 1200)
+                    _currentInput.Remove(0, _currentInput.Length - 800);
+
+                RenderOriginalSubtitle();
+            });
+        };
+
+        _gemini.OutputTranslationDelta += delta =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                string cleaned = CleanControlTokens(delta);
+                if (string.IsNullOrEmpty(cleaned)) return;
+
+                _turnEnded = false;
+                _currentOutput.Append(cleaned);
+
+                if (_currentOutput.Length > 1000)
+                    _currentOutput.Remove(0, _currentOutput.Length - 600);
+
+                RenderTranslatedSubtitle();
+            });
+        };
+
+        _gemini.TurnCompleted += () =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                _turnEnded = true;
+            });
+        };
+    }
+
+    private static string CleanControlTokens(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        return Regex.Replace(text, @"\[[a-zA-Z0-9_\-]+>", "");
+    }
+
+    private void RefreshDisplayedSubtitles()
+    {
+        RenderOriginalSubtitle();
+        RenderTranslatedSubtitle();
+    }
+
+    private void RenderOriginalSubtitle()
+    {
+        if (!_config.ShowOriginal) return;
+        string raw = _currentInput.ToString().Trim();
+        if (string.IsNullOrEmpty(raw))
+        {
+            OriginalText.Text = "";
+            return;
+        }
+        double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
+        OriginalText.Text = FormatTailWholeLines(raw, OriginalText, availW, maxLines: 1);
+    }
+
+    private void RenderTranslatedSubtitle()
+    {
+        string raw = _currentOutput.ToString().Trim();
+        if (string.IsNullOrEmpty(raw)) return;
+
+        double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
+        double origH = _config.ShowOriginal ? OriginalText.LineHeight + 8 : 0;
+        double availH = Math.Max(TranslatedText.LineHeight, SubtitleArea.ActualHeight - origH - 6);
+        int maxLines = Math.Max(1, (int)Math.Floor(availH / TranslatedText.LineHeight));
+
+        TranslatedText.Text = FormatTailWholeLines(raw, TranslatedText, availW, maxLines);
+    }
+
+    private string FormatTailWholeLines(string text, TextBlock tb, double maxWidth, int maxLines)
+    {
+        text = text.Replace("\r", " ").Replace("\n", " ");
+        var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        var typeface = new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight, tb.FontStretch);
+        double fontSize = tb.FontSize;
+
+        double Measure(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return 0;
+            var ft = new FormattedText(s, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                typeface, fontSize, Brushes.White, dpi);
+            return ft.WidthIncludingTrailingWhitespace;
+        }
+
+        var lines = new List<string>();
+        int start = 0;
+        int len = text.Length;
+
+        while (start < len)
+        {
+            while (start < len && text[start] == ' ') start++;
+            if (start >= len) break;
+
+            // Binary search longest prefix from start that fits maxWidth
+            int lo = 1, hi = len - start, best = 1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (Measure(text.Substring(start, mid)) <= maxWidth)
+                {
+                    best = mid;
+                    lo = mid + 1;
+                }
+                else
+                {
+                    hi = mid - 1;
+                }
+            }
+
+            int end = start + best;
+            // Avoid splitting an ASCII word mid-word when wrapping
+            if (end < len && IsAsciiWordChar(text[end - 1]) && IsAsciiWordChar(text[end]))
+            {
+                int spaceIdx = text.LastIndexOf(' ', end - 1, best);
+                if (spaceIdx > start)
+                    end = spaceIdx;
+            }
+
+            lines.Add(text.Substring(start, end - start).TrimEnd());
+            start = end;
+        }
+
+        if (lines.Count <= maxLines)
+            return string.Join("\n", lines);
+
+        return string.Join("\n", lines.GetRange(lines.Count - maxLines, maxLines));
+    }
+
+    private static bool IsAsciiWordChar(char c) =>
+        (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '\'' || c == '-';
+
+    private void SetChromeVisible(bool visible)
+    {
+        if (_isHoverUiVisible == visible) return;
+        _isHoverUiVisible = visible;
+
+        ToolbarGrid.IsHitTestVisible = visible;
+        var anim = new DoubleAnimation(visible ? 1.0 : 0.0, TimeSpan.FromMilliseconds(150))
+        {
+            EasingFunction = new QuadraticEase { EasingMode = EasingMode.EaseOut }
+        };
+        ToolbarGrid.BeginAnimation(OpacityProperty, anim);
+
+        if (visible)
+        {
+            byte alpha = (byte)Math.Clamp((int)Math.Round(Math.Max(0.84, _config.BackgroundOpacity) * 255), 205, 248);
+            RootBorder.Background = new SolidColorBrush(Color.FromArgb(alpha, 18, 18, 21));
+            RootBorder.BorderBrush = new SolidColorBrush(Color.FromArgb(0x32, 0xFF, 0xFF, 0xFF));
+        }
+        else
+        {
+            byte idleAlpha = _config.BackgroundOpacity <= 0.04
+                ? (byte)1
+                : (byte)Math.Clamp((int)Math.Round(_config.BackgroundOpacity * 255), 1, 240);
+            RootBorder.Background = new SolidColorBrush(Color.FromArgb(idleAlpha, 12, 12, 14));
+            RootBorder.BorderBrush = Brushes.Transparent;
+        }
+    }
+
+    private void RestoreWindowBounds()
+    {
+        Width = Math.Max(420, _config.WindowWidth);
+        Height = Math.Max(96, _config.WindowHeight);
+
+        double sw = SystemParameters.PrimaryScreenWidth;
+        double sh = SystemParameters.PrimaryScreenHeight;
+
+        if (_config.WindowLeft >= 0 && _config.WindowLeft < sw - 80 &&
+            _config.WindowTop >= 0 && _config.WindowTop < sh - 60)
+        {
+            Left = _config.WindowLeft;
+            Top = _config.WindowTop;
+        }
+        else
+        {
+            Left = (sw - Width) / 2;
+            Top = sh - Height - 70;
+        }
+    }
+
+    private void ApplyVisualConfig()
+    {
+        TranslatedText.FontSize = Math.Clamp(_config.FontSize, 14, 42);
+        TranslatedText.LineHeight = Math.Ceiling(TranslatedText.FontSize * 1.48);
+        OriginalText.FontSize = Math.Max(13, Math.Round(TranslatedText.FontSize * 0.68));
+        OriginalText.LineHeight = Math.Ceiling(OriginalText.FontSize * 1.45);
+        OriginalText.Visibility = _config.ShowOriginal ? Visibility.Visible : Visibility.Collapsed;
+        BilingualBtn.Content = _config.ShowOriginal ? "双语" : "单语";
+        AudioSourceBtn.Content = _config.AudioSource == "both" ? "系统+麦" : "系统";
+        LangBtn.Content = $"{_config.TargetLanguage} ▾";
+
+        UpdateShieldButtonVisual();
+        RefreshDisplayedSubtitles();
+
+        bool prev = _isHoverUiVisible;
+        _isHoverUiVisible = !prev;
+        SetChromeVisible(prev);
+    }
+
+    private void ApplyCaptureProtection()
+    {
+        NativeMethods.ApplyCaptureExclusion(this, _config.ExcludeFromCapture);
+        UpdateShieldButtonVisual();
+    }
+
+    private void UpdateShieldButtonVisual()
+    {
+        ShieldBtn.Content = _config.ExcludeFromCapture ? "隐身" : "可见";
+        ShieldBtn.Foreground = _config.ExcludeFromCapture
+            ? new SolidColorBrush(Color.FromRgb(0xFF, 0xFF, 0xFF))
+            : new SolidColorBrush(Color.FromRgb(0xA1, 0xA1, 0xAA));
+    }
+
+    private void SetStatus(string state, string message)
+    {
+        StatusText.Text = message;
+        StatusDot.Fill = state switch
+        {
+            "connected" => new SolidColorBrush(Color.FromRgb(0xF4, 0xF4, 0xF5)),
+            "connecting" => new SolidColorBrush(Color.FromRgb(0xA1, 0xA1, 0xAA)),
+            "error" => new SolidColorBrush(Color.FromRgb(0xF8, 0x71, 0x71)),
+            _ => new SolidColorBrush(Color.FromRgb(0x71, 0x71, 0x7A))
+        };
+    }
+
+    private async Task StartTranslationAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_config.ApiKey))
+        {
+            SetStatus("error", "未配置 API Key");
+            return;
+        }
+
+        _isRunning = true;
+        StartStopBtn.Content = "暂停";
+        OriginalText.Text = "";
+        _currentInput.Clear();
+        _currentOutput.Clear();
+        _turnEnded = true;
+
+        _audio.Start(includeMic: _config.AudioSource == "both");
+        await _gemini.StartAsync(_config);
+    }
+
+    private async Task StopTranslationAsync()
+    {
+        _isRunning = false;
+        StartStopBtn.Content = "开始";
+
+        _audio.Stop();
+        await _gemini.StopAsync();
+    }
+
+    private async void StartStopBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isRunning)
+            await StopTranslationAsync();
+        else
+            await StartTranslationAsync();
+    }
+
+    private void LangBtn_Click(object sender, RoutedEventArgs e)
+    {
+        LangPopup.IsOpen = !LangPopup.IsOpen;
+        if (LangPopup.IsOpen && _config.ExcludeFromCapture)
+        {
+            // Also exclude the popup window from screen capture
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (LangPopup.Child != null && PresentationSource.FromVisual(LangPopup.Child) is HwndSource src)
+                    NativeMethods.SetWindowDisplayAffinity(src.Handle, NativeMethods.WDA_EXCLUDEFROMCAPTURE);
+            }, DispatcherPriority.Loaded);
+        }
+    }
+
+    private async void LangOption_Click(object sender, RoutedEventArgs e)
+    {
+        LangPopup.IsOpen = false;
+        if (sender is Button btn && btn.Tag is string lang && lang != _config.TargetLanguage)
+        {
+            _config.TargetLanguage = lang;
+            _config.Save();
+            LangBtn.Content = $"{lang} ▾";
+            if (_isRunning)
+                await StartTranslationAsync();
+        }
+    }
+
+    private void LangPopup_Closed(object? sender, EventArgs e)
+    {
+        if (!IsMouseOver)
+            _hideTimer.Start();
+    }
+
+    private void AudioSourceBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _config.AudioSource = _config.AudioSource == "both" ? "system" : "both";
+        _config.Save();
+        AudioSourceBtn.Content = _config.AudioSource == "both" ? "系统+麦" : "系统";
+        if (_isRunning)
+        {
+            _audio.Start(includeMic: _config.AudioSource == "both");
+            SetStatus("connected", $"监听中 · {(_config.AudioSource == "both" ? "系统+麦" : _config.TargetLanguage)}");
+        }
+    }
+
+    private void BilingualBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _config.ShowOriginal = !_config.ShowOriginal;
+        _config.Save();
+        OriginalText.Visibility = _config.ShowOriginal ? Visibility.Visible : Visibility.Collapsed;
+        BilingualBtn.Content = _config.ShowOriginal ? "双语" : "单语";
+        RefreshDisplayedSubtitles();
+    }
+
+    private void ShieldBtn_Click(object sender, RoutedEventArgs e)
+    {
+        _config.ExcludeFromCapture = !_config.ExcludeFromCapture;
+        _config.Save();
+        ApplyCaptureProtection();
+    }
+
+    private async void SettingsBtn_Click(object sender, RoutedEventArgs e)
+    {
+        var win = new SettingsWindow(_config) { Owner = this };
+        if (win.ShowDialog() == true)
+        {
+            _config.Save();
+            ApplyVisualConfig();
+            ApplyCaptureProtection();
+            if (_isRunning)
+                await StartTranslationAsync();
+        }
+    }
+
+    private void MinimizeBtn_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
+
+    private void CloseBtn_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void RootBorder_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.LeftButton == MouseButtonState.Pressed)
+            DragMove();
+    }
+
+    private void Window_MouseEnter(object sender, MouseEventArgs e)
+    {
+        _hideTimer.Stop();
+        SetChromeVisible(true);
+    }
+
+    private void Window_MouseLeave(object sender, MouseEventArgs e)
+    {
+        if (!LangPopup.IsOpen)
+            _hideTimer.Start();
+    }
+
+    private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        _config.WindowLeft = Left;
+        _config.WindowTop = Top;
+        _config.WindowWidth = Width;
+        _config.WindowHeight = Height;
+        _config.Save();
+
+        _audio.Dispose();
+        _gemini.Dispose();
+    }
+}

@@ -1,0 +1,49 @@
+using System.IO;
+using System.Text.Json;
+
+namespace GeminiLiveSubtitles.Models;
+
+public class AppConfig
+{
+    public string ApiKey { get; set; } = "";
+    public string ProxyUrl { get; set; } = "http://127.0.0.1:10808";
+    public string Model { get; set; } = "gemini-4-live-translate";
+    public string TargetLanguage { get; set; } = "简体中文";
+    public string AudioSource { get; set; } = "system"; // "system" or "both"
+    public bool ShowOriginal { get; set; } = true;
+    public bool ExcludeFromCapture { get; set; } = true;
+    public double FontSize { get; set; } = 22;
+    public double BackgroundOpacity { get; set; } = 0.0;
+    public double WindowLeft { get; set; } = -1;
+    public double WindowTop { get; set; } = -1;
+    public double WindowWidth { get; set; } = 820;
+    public double WindowHeight { get; set; } = 165;
+
+    public static string ConfigPath => Path.Combine(AppContext.BaseDirectory, "config.json");
+
+    public static AppConfig Load()
+    {
+        try
+        {
+            if (File.Exists(ConfigPath))
+            {
+                var json = File.ReadAllText(ConfigPath);
+                var cfg = JsonSerializer.Deserialize<AppConfig>(json);
+                if (cfg != null) return cfg;
+            }
+        }
+        catch { }
+
+        return new AppConfig();
+    }
+
+    public void Save()
+    {
+        try
+        {
+            var opts = new JsonSerializerOptions { WriteIndented = true };
+            File.WriteAllText(ConfigPath, JsonSerializer.Serialize(this, opts));
+        }
+        catch { }
+    }
+}

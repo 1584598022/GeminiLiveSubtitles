@@ -1,0 +1,15 @@
+{
+  "ApiKey": "",
+  "ProxyUrl": "http://127.0.0.1:10808",
+  "Model": "gemini-4-live-translate",
+  "TargetLanguage": "简体中文",
+  "AudioSource": "system",
+  "ShowOriginal": true,
+  "ExcludeFromCapture": true,
+  "FontSize": 22,
+  "BackgroundOpacity": 0.0,
+  "WindowLeft": -1,
+  "WindowTop": -1,
+  "WindowWidth": 820,
+  "WindowHeight": 150
+}
