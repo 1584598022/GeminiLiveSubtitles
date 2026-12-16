@@ -111,7 +111,7 @@
                            TextAlignment="Center"
                            Margin="4,2,4,4">
                     <TextBlock.Effect>
-                        <DropShadowEffect Color="Black" BlurRadius="6" ShadowDepth="1.5" Opacity="1.0"/>
+                        <DropShadowEffect Color="Black" BlurRadius="3" ShadowDepth="1.5" Opacity="0.95" RenderingBias="Performance"/>
                     </TextBlock.Effect>
                 </TextBlock>
 
@@ -129,7 +129,7 @@
                            VerticalAlignment="Top"
                            Margin="4,2,4,2">
                     <TextBlock.Effect>
-                        <DropShadowEffect Color="Black" BlurRadius="8" ShadowDepth="1.5" Opacity="1.0"/>
+                        <DropShadowEffect Color="Black" BlurRadius="4" ShadowDepth="1.5" Opacity="0.98" RenderingBias="Performance"/>
                     </TextBlock.Effect>
                 </TextBlock>
             </Grid>

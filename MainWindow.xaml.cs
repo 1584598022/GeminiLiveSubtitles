@@ -21,6 +21,7 @@ public partial class MainWindow : Window
     private readonly GeminiLiveClient _gemini = new();
     private readonly TextTranslatorService _textTranslator = new();
     private readonly DispatcherTimer _hideTimer;
+    private readonly DispatcherTimer _resizeDebounceTimer;
 
     private readonly StringBuilder _currentInput = new();
     private readonly StringBuilder _currentOutput = new();
@@ -45,8 +46,19 @@ public partial class MainWindow : Window
                 SetChromeVisible(false);
         };
 
+        _resizeDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(45) };
+        _resizeDebounceTimer.Tick += (_, _) =>
+        {
+            _resizeDebounceTimer.Stop();
+            RefreshDisplayedSubtitles();
+        };
+
         SourceInitialized += (_, _) => ApplyCaptureProtection();
-        SizeChanged += (_, _) => RefreshDisplayedSubtitles();
+        SizeChanged += (_, _) =>
+        {
+            _resizeDebounceTimer.Stop();
+            _resizeDebounceTimer.Start();
+        };
 
         RestoreWindowBounds();
         ApplyVisualConfig();
@@ -82,7 +94,7 @@ public partial class MainWindow : Window
     {
         _audio.PcmChunkReady += pcm =>
         {
-            _ = _gemini.SendAudioPcm16kAsync(pcm);
+            _gemini.EnqueueAudioPcm16k(pcm);
         };
 
         _audio.ErrorOccurred += msg =>
@@ -270,6 +282,24 @@ public partial class MainWindow : Window
     private string FormatWindowWholeLines(string text, TextBlock tb, double maxWidth, int maxLines, int scrollLinesBack, out int maxBack)
     {
         text = text.Replace("\r", " ").Replace("\n", " ");
+
+        // Fast-path: when pinned to live bottom (scrollLinesBack == 0), only measure a bounded tail window
+        // instead of re-measuring 6000 historical chars on every incoming delta.
+        bool wasTailTruncated = false;
+        int approxCharsPerLine = Math.Max(16, (int)(maxWidth / Math.Max(10, tb.FontSize * 0.5)));
+        if (scrollLinesBack == 0)
+        {
+            int fastTailBudget = Math.Max(260, (maxLines + 4) * approxCharsPerLine);
+            if (text.Length > fastTailBudget)
+            {
+                wasTailTruncated = true;
+                text = text[^fastTailBudget..];
+                int spaceCut = text.IndexOf(' ');
+                if (spaceCut > 0 && spaceCut < 24)
+                    text = text[(spaceCut + 1)..];
+            }
+        }
+
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var typeface = new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight, tb.FontStretch);
         double fontSize = tb.FontSize;
@@ -318,7 +348,7 @@ public partial class MainWindow : Window
             start = end;
         }
 
-        maxBack = Math.Max(0, lines.Count - maxLines);
+        maxBack = Math.Max(wasTailTruncated ? 1 : 0, lines.Count - maxLines);
         if (lines.Count <= maxLines)
             return string.Join("\n", lines);
 
@@ -618,10 +648,10 @@ public partial class MainWindow : Window
 
         if (_config.ShowOriginal && OriginalText.IsMouseOver)
         {
-            if (_maxOrigScrollLinesBack <= 0) return;
+            if (_maxOrigScrollLinesBack <= 0 && _origScrollLinesBack <= 0) return;
 
             if (e.Delta > 0)
-                _origScrollLinesBack = Math.Min(_maxOrigScrollLinesBack, _origScrollLinesBack + 1);
+                _origScrollLinesBack++;
             else if (e.Delta < 0)
                 _origScrollLinesBack = Math.Max(0, _origScrollLinesBack - 1);
 
@@ -638,10 +668,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_maxScrollLinesBack <= 0) return;
+        if (_maxScrollLinesBack <= 0 && _scrollLinesBack <= 0) return;
 
         if (e.Delta > 0)
-            _scrollLinesBack = Math.Min(_maxScrollLinesBack, _scrollLinesBack + 1);
+            _scrollLinesBack++;
         else if (e.Delta < 0)
             _scrollLinesBack = Math.Max(0, _scrollLinesBack - 1);
 

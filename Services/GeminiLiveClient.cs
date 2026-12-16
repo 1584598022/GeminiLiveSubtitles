@@ -1,17 +1,30 @@
+using System.Buffers;
 using System.IO;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using GeminiLiveSubtitles.Models;
 
 namespace GeminiLiveSubtitles.Services;
 
 public sealed class GeminiLiveClient : IDisposable
 {
+    // Fast UTF-8 markers to skip pure audio frames (~85% of server traffic) with zero string/JSON allocation
+    private static readonly byte[] KeyTranscription = "Transcription"u8.ToArray();
+    private static readonly byte[] KeySetupComplete = "setupComplete"u8.ToArray();
+    private static readonly byte[] KeyResumption = "sessionResumptionUpdate"u8.ToArray();
+    private static readonly byte[] KeyTurnComplete = "turnComplete"u8.ToArray();
+    private static readonly byte[] KeyGenComplete = "generationComplete"u8.ToArray();
+
+    private static readonly byte[] AudioJsonPrefix = "{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=16000\",\"data\":\""u8.ToArray();
+    private static readonly byte[] AudioJsonSuffix = "\"}}}"u8.ToArray();
+
     private ClientWebSocket? _activeWs;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
+    private Channel<byte[]>? _audioSendQueue;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private AppConfig _config = new();
     private string? _resumptionHandle;
@@ -21,7 +34,7 @@ public sealed class GeminiLiveClient : IDisposable
 
     public bool IsConnected => _activeWs?.State == WebSocketState.Open && _isSetupComplete;
 
-    public event Action<string, string>? StatusChanged; // (state: "connected"|"connecting"|"error"|"stopped", message)
+    public event Action<string, string>? StatusChanged;
     public event Action<string>? InputTranscriptDelta;
     public event Action<string>? OutputTranslationDelta;
     public event Action? TurnCompleted;
@@ -37,7 +50,15 @@ public sealed class GeminiLiveClient : IDisposable
         _cts = new CancellationTokenSource();
         var token = _cts.Token;
 
-        _loopTask = Task.Run(() => RunConnectionLoopAsync(gen, _config, token));
+        // Bounded drop-oldest queue (~1.2s max) so network jitter never builds lag or piles up tasks
+        _audioSendQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(12)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false
+        });
+
+        _loopTask = Task.Run(() => RunConnectionLoopAsync(gen, _config, _audioSendQueue.Reader, token));
     }
 
     private static AppConfig CloneConfig(AppConfig src) => new()
@@ -55,16 +76,19 @@ public sealed class GeminiLiveClient : IDisposable
 
     private bool IsCurrentGen(long gen) => Interlocked.Read(ref _sessionGen) == gen;
 
-    private async Task RunConnectionLoopAsync(long gen, AppConfig cfg, CancellationToken ct)
+    private async Task RunConnectionLoopAsync(long gen, AppConfig cfg, ChannelReader<byte[]> audioReader, CancellationToken ct)
     {
         while (IsCurrentGen(gen) && !ct.IsCancellationRequested)
         {
             ClientWebSocket? ws = null;
+            using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Task? senderTask = null;
             try
             {
-                ws = await ConnectOnceAsync(gen, cfg, ct);
+                ws = await ConnectOnceAsync(gen, cfg, connCts.Token);
                 _reconnectAttempts = 0;
-                await ReceiveLoopAsync(gen, cfg, ws, ct);
+                senderTask = Task.Run(() => AudioSendLoopAsync(gen, ws, audioReader, connCts.Token), connCts.Token);
+                await ReceiveLoopAsync(gen, cfg, ws, connCts.Token);
             }
             catch (OperationCanceledException)
             {
@@ -82,6 +106,11 @@ public sealed class GeminiLiveClient : IDisposable
             }
             finally
             {
+                try { connCts.Cancel(); } catch { }
+                if (senderTask != null)
+                {
+                    try { await Task.WhenAny(senderTask, Task.Delay(300)); } catch { }
+                }
                 if (ReferenceEquals(_activeWs, ws))
                 {
                     _isSetupComplete = false;
@@ -99,6 +128,51 @@ public sealed class GeminiLiveClient : IDisposable
         }
     }
 
+    private async Task AudioSendLoopAsync(long gen, ClientWebSocket ws, ChannelReader<byte[]> reader, CancellationToken ct)
+    {
+        // Reusable UTF-8 send buffer for PCM -> Base64 JSON without string allocation
+        byte[] sendBuf = ArrayPool<byte>.Shared.Rent(8192);
+        try
+        {
+            await foreach (var pcm in reader.ReadAllAsync(ct))
+            {
+                if (!IsCurrentGen(gen) || ws.State != WebSocketState.Open) break;
+                if (!_isSetupComplete) continue;
+
+                int maxB64 = ((pcm.Length + 2) / 3) * 4;
+                int needed = AudioJsonPrefix.Length + maxB64 + AudioJsonSuffix.Length;
+                if (sendBuf.Length < needed)
+                {
+                    ArrayPool<byte>.Shared.Return(sendBuf);
+                    sendBuf = ArrayPool<byte>.Shared.Rent(needed);
+                }
+
+                Buffer.BlockCopy(AudioJsonPrefix, 0, sendBuf, 0, AudioJsonPrefix.Length);
+                if (System.Buffers.Text.Base64.EncodeToUtf8(pcm, sendBuf.AsSpan(AudioJsonPrefix.Length), out _, out int b64Written) != OperationStatus.Done)
+                    continue;
+                Buffer.BlockCopy(AudioJsonSuffix, 0, sendBuf, AudioJsonPrefix.Length + b64Written, AudioJsonSuffix.Length);
+                int totalLen = AudioJsonPrefix.Length + b64Written + AudioJsonSuffix.Length;
+
+                await _sendLock.WaitAsync(ct);
+                try
+                {
+                    if (ws.State == WebSocketState.Open)
+                        await ws.SendAsync(sendBuf.AsMemory(0, totalLen), WebSocketMessageType.Text, true, ct);
+                }
+                finally
+                {
+                    _sendLock.Release();
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(sendBuf);
+        }
+    }
+
     private async Task<ClientWebSocket> ConnectOnceAsync(long gen, AppConfig cfg, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(cfg.ApiKey))
@@ -111,9 +185,7 @@ public sealed class GeminiLiveClient : IDisposable
         ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
 
         if (!string.IsNullOrWhiteSpace(cfg.ProxyUrl))
-        {
             ws.Options.Proxy = new WebProxy(cfg.ProxyUrl.Trim());
-        }
 
         string apiKey = Uri.EscapeDataString(cfg.ApiKey.Trim());
         string wsOrigin = BuildWsOrigin(cfg.ApiBaseUrl);
@@ -202,8 +274,17 @@ public sealed class GeminiLiveClient : IDisposable
             };
         }
 
-        var payload = JsonSerializer.Serialize(new Dictionary<string, object> { ["setup"] = setupObj });
-        await SendTextRawAsync(ws, payload, ct);
+        byte[] setupBytes = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, object> { ["setup"] = setupObj });
+        await _sendLock.WaitAsync(ct);
+        try
+        {
+            if (ws.State == WebSocketState.Open)
+                await ws.SendAsync(setupBytes, WebSocketMessageType.Text, true, ct);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
         return ws;
     }
 
@@ -245,39 +326,60 @@ public sealed class GeminiLiveClient : IDisposable
 
     private async Task ReceiveLoopAsync(long gen, AppConfig cfg, ClientWebSocket ws, CancellationToken ct)
     {
-        var buffer = new byte[65536];
-        using var ms = new MemoryStream();
-
-        while (ws.State == WebSocketState.Open && IsCurrentGen(gen) && !ct.IsCancellationRequested)
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+        using var ms = new MemoryStream(65536);
+        try
         {
-            ms.SetLength(0);
-            WebSocketReceiveResult result;
-            do
+            while (ws.State == WebSocketState.Open && IsCurrentGen(gen) && !ct.IsCancellationRequested)
             {
-                result = await ws.ReceiveAsync(buffer, ct);
-                if (result.MessageType == WebSocketMessageType.Close)
+                ms.SetLength(0);
+                WebSocketReceiveResult result;
+                do
                 {
-                    string reason = ws.CloseStatusDescription ?? "";
-                    if (!string.IsNullOrWhiteSpace(reason))
-                        throw new Exception($"服务端断开 ({ws.CloseStatus}): {reason}");
-                    return;
-                }
-                ms.Write(buffer, 0, result.Count);
-            } while (!result.EndOfMessage);
+                    result = await ws.ReceiveAsync(buffer, ct);
+                    if (result.MessageType == WebSocketMessageType.Close)
+                    {
+                        string reason = ws.CloseStatusDescription ?? "";
+                        if (!string.IsNullOrWhiteSpace(reason))
+                            throw new Exception($"服务端断开 ({ws.CloseStatus}): {reason}");
+                        return;
+                    }
+                    ms.Write(buffer, 0, result.Count);
+                } while (!result.EndOfMessage);
 
-            if (ms.Length == 0 || !IsCurrentGen(gen)) continue;
-            string json = Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
-            HandleServerJson(gen, cfg, json);
+                int len = (int)ms.Length;
+                if (len == 0 || !IsCurrentGen(gen)) continue;
+
+                // Fast-path skip: pure audio-only server frames contain none of our metadata/transcription keys
+                if (!HasRelevantServerField(ms.GetBuffer(), len))
+                    continue;
+
+                HandleServerUtf8Json(gen, cfg, ms.GetBuffer().AsMemory(0, len));
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
-    private void HandleServerJson(long gen, AppConfig cfg, string json)
+    private static bool HasRelevantServerField(byte[] data, int len)
+    {
+        ReadOnlySpan<byte> utf8Span = data.AsSpan(0, len);
+        return utf8Span.IndexOf(KeyTranscription) >= 0 ||
+               utf8Span.IndexOf(KeySetupComplete) >= 0 ||
+               utf8Span.IndexOf(KeyResumption) >= 0 ||
+               utf8Span.IndexOf(KeyTurnComplete) >= 0 ||
+               utf8Span.IndexOf(KeyGenComplete) >= 0;
+    }
+
+    private void HandleServerUtf8Json(long gen, AppConfig cfg, ReadOnlyMemory<byte> utf8Json)
     {
         if (!IsCurrentGen(gen)) return;
 
         try
         {
-            using var doc = JsonDocument.Parse(json);
+            using var doc = JsonDocument.Parse(utf8Json);
             var root = doc.RootElement;
 
             if (root.TryGetProperty("setupComplete", out _))
@@ -322,35 +424,10 @@ public sealed class GeminiLiveClient : IDisposable
         catch { }
     }
 
-    public async Task SendAudioPcm16kAsync(byte[] pcmBytes)
+    public void EnqueueAudioPcm16k(byte[] pcmBytes)
     {
-        var ws = _activeWs;
-        var cts = _cts;
-        if (!_isSetupComplete || ws == null || ws.State != WebSocketState.Open || cts == null || cts.IsCancellationRequested)
-            return;
-        try
-        {
-            string b64 = Convert.ToBase64String(pcmBytes);
-            string json = $"{{\"realtimeInput\":{{\"audio\":{{\"mimeType\":\"audio/pcm;rate=16000\",\"data\":\"{b64}\"}}}}}}";
-            await SendTextRawAsync(ws, json, cts.Token);
-        }
-        catch { }
-    }
-
-    private async Task SendTextRawAsync(ClientWebSocket ws, string text, CancellationToken ct)
-    {
-        if (ws.State != WebSocketState.Open) return;
-        byte[] bytes = Encoding.UTF8.GetBytes(text);
-        await _sendLock.WaitAsync(ct);
-        try
-        {
-            if (ws.State == WebSocketState.Open)
-                await ws.SendAsync(bytes, WebSocketMessageType.Text, true, ct);
-        }
-        finally
-        {
-            _sendLock.Release();
-        }
+        if (!_isSetupComplete) return;
+        _audioSendQueue?.Writer.TryWrite(pcmBytes);
     }
 
     public Task StopAsync() => StopAsync(emitStopped: true);
@@ -360,6 +437,9 @@ public sealed class GeminiLiveClient : IDisposable
         Interlocked.Increment(ref _sessionGen);
         _isSetupComplete = false;
         _resumptionHandle = null;
+
+        try { _audioSendQueue?.Writer.TryComplete(); } catch { }
+        _audioSendQueue = null;
 
         var oldCts = _cts;
         _cts = null;
@@ -400,6 +480,7 @@ public sealed class GeminiLiveClient : IDisposable
     public void Dispose()
     {
         Interlocked.Increment(ref _sessionGen);
+        try { _audioSendQueue?.Writer.TryComplete(); } catch { }
         try { _cts?.Cancel(); } catch { }
         try { _activeWs?.Dispose(); } catch { }
         _sendLock.Dispose();

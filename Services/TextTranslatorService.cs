@@ -32,11 +32,23 @@ public sealed class TextTranslatorService : IDisposable
         };
         _recentContext.Clear();
 
-        var handler = new SocketsHttpHandler { UseProxy = true };
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = true,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(3),
+            EnableMultipleHttp2Connections = true,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Brotli
+        };
         if (!string.IsNullOrWhiteSpace(_config.ProxyUrl))
             handler.Proxy = new WebProxy(_config.ProxyUrl.Trim());
 
-        _http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(10) };
+        _http = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(10),
+            DefaultRequestVersion = HttpVersion.Version20,
+            DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower
+        };
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _config.ApiKey.Trim());
 
         _queue = Channel.CreateUnbounded<string>();
@@ -56,8 +68,21 @@ public sealed class TextTranslatorService : IDisposable
         if (_queue == null) return;
         try
         {
-            await foreach (var src in _queue.Reader.ReadAllAsync(ct))
+            await foreach (var first in _queue.Reader.ReadAllAsync(ct))
             {
+                // Coalesce any segments that arrived while the previous HTTP request was in flight
+                string src = first;
+                if (_queue.Reader.TryPeek(out _))
+                {
+                    var sb = new StringBuilder(first);
+                    while (_queue.Reader.TryRead(out var more))
+                    {
+                        if (sb.Length > 0 && more.Length > 0) sb.Append(' ');
+                        sb.Append(more);
+                    }
+                    src = sb.ToString();
+                }
+
                 string? translated = await TranslateOnceAsync(src, ct);
                 if (!string.IsNullOrWhiteSpace(translated) && !ct.IsCancellationRequested)
                 {
@@ -125,8 +150,8 @@ public sealed class TextTranslatorService : IDisposable
                 return null;
             }
 
-            string json = await resp.Content.ReadAsStringAsync(ct);
-            using var doc = JsonDocument.Parse(json);
+            await using var respStream = await resp.Content.ReadAsStreamAsync(ct);
+            using var doc = await JsonDocument.ParseAsync(respStream, cancellationToken: ct);
             if (doc.RootElement.TryGetProperty("choices", out var choices) &&
                 choices.GetArrayLength() > 0 &&
                 choices[0].TryGetProperty("message", out var msg) &&

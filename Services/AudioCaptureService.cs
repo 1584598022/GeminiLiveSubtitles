@@ -1,3 +1,4 @@
+using System.Buffers;
 using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
@@ -19,6 +20,7 @@ public sealed class AudioCaptureService : IDisposable
     private WasapiCapture? _mic;
     private readonly List<short> _sysBuffer = new(ChunkSamples * 4);
     private readonly List<short> _micBuffer = new(ChunkSamples * 4);
+    private readonly short[] _emitChunk = new short[ChunkSamples];
     private readonly object _lock = new();
     private int _silentChunksCount = SilenceTailChunks + 1;
     private bool _running;
@@ -152,114 +154,128 @@ public sealed class AudioCaptureService : IDisposable
     private void ProcessInputBuffer(byte[] buffer, int bytesRecorded, WaveFormat fmt, List<short> targetList, bool emitDirectly)
     {
         int channels = Math.Max(1, fmt.Channels);
-        float[] mono;
+        int frames;
+        float[]? mono = null;
+        short[]? resampled = null;
 
-        if (fmt.Encoding == WaveFormatEncoding.IeeeFloat && fmt.BitsPerSample == 32)
+        try
         {
-            int frameBytes = 4 * channels;
-            int frames = bytesRecorded / frameBytes;
-            mono = new float[frames];
-            for (int i = 0; i < frames; i++)
+            if (fmt.Encoding == WaveFormatEncoding.IeeeFloat && fmt.BitsPerSample == 32)
             {
-                float sum = 0;
-                int offset = i * frameBytes;
-                for (int ch = 0; ch < channels; ch++)
-                    sum += BitConverter.ToSingle(buffer, offset + ch * 4);
-                mono[i] = sum / channels;
-            }
-        }
-        else if (fmt.BitsPerSample == 16)
-        {
-            int frameBytes = 2 * channels;
-            int frames = bytesRecorded / frameBytes;
-            mono = new float[frames];
-            for (int i = 0; i < frames; i++)
-            {
-                float sum = 0;
-                int offset = i * frameBytes;
-                for (int ch = 0; ch < channels; ch++)
-                    sum += BitConverter.ToInt16(buffer, offset + ch * 2) / 32768f;
-                mono[i] = sum / channels;
-            }
-        }
-        else if (fmt.BitsPerSample == 24)
-        {
-            int frameBytes = 3 * channels;
-            int frames = bytesRecorded / frameBytes;
-            mono = new float[frames];
-            for (int i = 0; i < frames; i++)
-            {
-                float sum = 0;
-                int offset = i * frameBytes;
-                for (int ch = 0; ch < channels; ch++)
+                int frameBytes = 4 * channels;
+                frames = bytesRecorded / frameBytes;
+                if (frames <= 0) return;
+                mono = ArrayPool<float>.Shared.Rent(frames);
+                for (int i = 0; i < frames; i++)
                 {
-                    int o = offset + ch * 3;
-                    int sample = (buffer[o] << 8) | (buffer[o + 1] << 16) | (buffer[o + 2] << 24);
-                    sum += sample / 2147483648f;
-                }
-                mono[i] = sum / channels;
-            }
-        }
-        else if (fmt.BitsPerSample == 32 && fmt.Encoding == WaveFormatEncoding.Pcm)
-        {
-            int frameBytes = 4 * channels;
-            int frames = bytesRecorded / frameBytes;
-            mono = new float[frames];
-            for (int i = 0; i < frames; i++)
-            {
-                float sum = 0;
-                int offset = i * frameBytes;
-                for (int ch = 0; ch < channels; ch++)
-                    sum += BitConverter.ToInt32(buffer, offset + ch * 4) / 2147483648f;
-                mono[i] = sum / channels;
-            }
-        }
-        else
-        {
-            return;
-        }
-
-        if (mono.Length == 0) return;
-
-        short[] resampled;
-        if (fmt.SampleRate == TargetSampleRate)
-        {
-            resampled = new short[mono.Length];
-            for (int i = 0; i < mono.Length; i++)
-                resampled[i] = FloatToInt16(mono[i]);
-        }
-        else
-        {
-            double ratio = (double)fmt.SampleRate / TargetSampleRate;
-            int outLen = Math.Max(1, (int)Math.Round(mono.Length / ratio));
-            resampled = new short[outLen];
-            for (int i = 0; i < outLen; i++)
-            {
-                double srcIdx = i * ratio;
-                int idx0 = Math.Min((int)srcIdx, mono.Length - 1);
-                int idx1 = Math.Min(idx0 + 1, mono.Length - 1);
-                double frac = srcIdx - idx0;
-                float sample = (float)(mono[idx0] * (1.0 - frac) + mono[idx1] * frac);
-                resampled[i] = FloatToInt16(sample);
-            }
-        }
-
-        lock (_lock)
-        {
-            targetList.AddRange(resampled);
-            if (targetList.Count > ChunkSamples * 20)
-                targetList.RemoveRange(0, targetList.Count - ChunkSamples * 10);
-
-            if (emitDirectly)
-            {
-                while (targetList.Count >= ChunkSamples)
-                {
-                    var chunk = new short[ChunkSamples];
-                    targetList.CopyTo(0, chunk, 0, ChunkSamples);
-                    targetList.RemoveRange(0, ChunkSamples);
-                    EmitWithSilenceGate(chunk);
+                    float sum = 0;
+                    int offset = i * frameBytes;
+                    for (int ch = 0; ch < channels; ch++)
+                        sum += BitConverter.ToSingle(buffer, offset + ch * 4);
+                    mono[i] = sum / channels;
                 }
             }
+            else if (fmt.BitsPerSample == 16)
+            {
+                int frameBytes = 2 * channels;
+                frames = bytesRecorded / frameBytes;
+                if (frames <= 0) return;
+                mono = ArrayPool<float>.Shared.Rent(frames);
+                for (int i = 0; i < frames; i++)
+                {
+                    float sum = 0;
+                    int offset = i * frameBytes;
+                    for (int ch = 0; ch < channels; ch++)
+                        sum += BitConverter.ToInt16(buffer, offset + ch * 2) / 32768f;
+                    mono[i] = sum / channels;
+                }
+            }
+            else if (fmt.BitsPerSample == 24)
+            {
+                int frameBytes = 3 * channels;
+                frames = bytesRecorded / frameBytes;
+                if (frames <= 0) return;
+                mono = ArrayPool<float>.Shared.Rent(frames);
+                for (int i = 0; i < frames; i++)
+                {
+                    float sum = 0;
+                    int offset = i * frameBytes;
+                    for (int ch = 0; ch < channels; ch++)
+                    {
+                        int o = offset + ch * 3;
+                        int sample = (buffer[o] << 8) | (buffer[o + 1] << 16) | (buffer[o + 2] << 24);
+                        sum += sample / 2147483648f;
+                    }
+                    mono[i] = sum / channels;
+                }
+            }
+            else if (fmt.BitsPerSample == 32 && fmt.Encoding == WaveFormatEncoding.Pcm)
+            {
+                int frameBytes = 4 * channels;
+                frames = bytesRecorded / frameBytes;
+                if (frames <= 0) return;
+                mono = ArrayPool<float>.Shared.Rent(frames);
+                for (int i = 0; i < frames; i++)
+                {
+                    float sum = 0;
+                    int offset = i * frameBytes;
+                    for (int ch = 0; ch < channels; ch++)
+                        sum += BitConverter.ToInt32(buffer, offset + ch * 4) / 2147483648f;
+                    mono[i] = sum / channels;
+                }
+            }
+            else
+            {
+                return;
+            }
+
+            int outLen;
+            if (fmt.SampleRate == TargetSampleRate)
+            {
+                outLen = frames;
+                resampled = ArrayPool<short>.Shared.Rent(outLen);
+                for (int i = 0; i < outLen; i++)
+                    resampled[i] = FloatToInt16(mono[i]);
+            }
+            else
+            {
+                double ratio = (double)fmt.SampleRate / TargetSampleRate;
+                outLen = Math.Max(1, (int)Math.Round(frames / ratio));
+                resampled = ArrayPool<short>.Shared.Rent(outLen);
+                for (int i = 0; i < outLen; i++)
+                {
+                    double srcIdx = i * ratio;
+                    int idx0 = Math.Min((int)srcIdx, frames - 1);
+                    int idx1 = Math.Min(idx0 + 1, frames - 1);
+                    double frac = srcIdx - idx0;
+                    float sample = (float)(mono[idx0] * (1.0 - frac) + mono[idx1] * frac);
+                    resampled[i] = FloatToInt16(sample);
+                }
+            }
+
+            lock (_lock)
+            {
+                for (int i = 0; i < outLen; i++)
+                    targetList.Add(resampled[i]);
+
+                if (targetList.Count > ChunkSamples * 20)
+                    targetList.RemoveRange(0, targetList.Count - ChunkSamples * 10);
+
+                if (emitDirectly)
+                {
+                    while (targetList.Count >= ChunkSamples)
+                    {
+                        targetList.CopyTo(0, _emitChunk, 0, ChunkSamples);
+                        targetList.RemoveRange(0, ChunkSamples);
+                        EmitWithSilenceGate(_emitChunk);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (mono != null) ArrayPool<float>.Shared.Return(mono);
+            if (resampled != null) ArrayPool<short>.Shared.Return(resampled);
         }
     }
 
@@ -269,17 +285,16 @@ public sealed class AudioCaptureService : IDisposable
         {
             while (_micBuffer.Count >= ChunkSamples)
             {
-                var mixed = new short[ChunkSamples];
                 bool hasSys = _sysBuffer.Count >= ChunkSamples;
                 for (int i = 0; i < ChunkSamples; i++)
                 {
                     int val = _micBuffer[i];
                     if (hasSys) val += _sysBuffer[i];
-                    mixed[i] = (short)Math.Clamp(val, short.MinValue, short.MaxValue);
+                    _emitChunk[i] = (short)Math.Clamp(val, short.MinValue, short.MaxValue);
                 }
                 _micBuffer.RemoveRange(0, ChunkSamples);
                 if (hasSys) _sysBuffer.RemoveRange(0, ChunkSamples);
-                EmitWithSilenceGate(mixed);
+                EmitWithSilenceGate(_emitChunk);
             }
         }
     }
