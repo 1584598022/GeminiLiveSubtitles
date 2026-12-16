@@ -1,5 +1,6 @@
 {
   "ApiKey": "",
+  "ApiBaseUrl": "",
   "ProxyUrl": "http://127.0.0.1:10808",
   "TranslateMode": "live",
   "TranscribeModel": "gemini-transcribe-live-1",

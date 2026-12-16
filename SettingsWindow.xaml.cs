@@ -26,6 +26,7 @@ public partial class SettingsWindow : Window
         SourceInitialized += (_, _) => NativeMethods.ApplyCaptureExclusion(this, _config.ExcludeFromCapture);
 
         ApiKeyBox.Password = _config.ApiKey;
+        ApiBaseUrlBox.Text = _config.ApiBaseUrl ?? "";
         ProxyBox.Text = _config.ProxyUrl;
         TextModelBox.Text = string.IsNullOrWhiteSpace(_config.TextTranslateModel) ? "gemini-2.5-flash-lite" : _config.TextTranslateModel;
         ModelBox.Text = _config.Model;
@@ -163,6 +164,7 @@ public partial class SettingsWindow : Window
     private void Save_Click(object sender, RoutedEventArgs e)
     {
         _config.ApiKey = ApiKeyBox.Password.Trim();
+        _config.ApiBaseUrl = ApiBaseUrlBox.Text.Trim().TrimEnd('/');
         _config.ProxyUrl = ProxyBox.Text.Trim();
         _config.TextTranslateModel = string.IsNullOrWhiteSpace(TextModelBox.Text) ? "gemini-2.5-flash-lite" : TextModelBox.Text.Trim();
         _config.Model = string.IsNullOrWhiteSpace(ModelBox.Text) ? "gemini-4-live-translate" : ModelBox.Text.Trim();

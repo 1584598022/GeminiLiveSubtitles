@@ -25,6 +25,7 @@ public sealed class TextTranslatorService : IDisposable
         _config = new AppConfig
         {
             ApiKey = config.ApiKey,
+            ApiBaseUrl = config.ApiBaseUrl,
             ProxyUrl = config.ProxyUrl,
             TextTranslateModel = config.TextTranslateModel,
             TargetLanguage = config.TargetLanguage
@@ -110,8 +111,14 @@ public sealed class TextTranslatorService : IDisposable
 
         try
         {
+            string httpOrigin = string.IsNullOrWhiteSpace(_config.ApiBaseUrl)
+                ? "https://generativelanguage.googleapis.com"
+                : _config.ApiBaseUrl.Trim().TrimEnd('/');
+            if (!httpOrigin.Contains("://", StringComparison.Ordinal))
+                httpOrigin = "https://" + httpOrigin;
+
             using var content = new StringContent(reqBody, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", content, ct);
+            using var resp = await _http.PostAsync($"{httpOrigin}/v1beta/openai/chat/completions", content, ct);
             if (!resp.IsSuccessStatusCode)
             {
                 ErrorOccurred?.Invoke($"翻译请求失败: HTTP {(int)resp.StatusCode}");

@@ -6,6 +6,7 @@ namespace GeminiLiveSubtitles.Models;
 public class AppConfig
 {
     public string ApiKey { get; set; } = "";
+    public string ApiBaseUrl { get; set; } = ""; // empty = official https://generativelanguage.googleapis.com
     public string ProxyUrl { get; set; } = "http://127.0.0.1:10808";
     public string TranslateMode { get; set; } = "live"; // "live" (极速同传，默认) or "dual" (精准混说)
     public string TranscribeModel { get; set; } = "gemini-transcribe-live-1";

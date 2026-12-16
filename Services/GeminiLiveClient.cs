@@ -43,6 +43,7 @@ public sealed class GeminiLiveClient : IDisposable
     private static AppConfig CloneConfig(AppConfig src) => new()
     {
         ApiKey = src.ApiKey,
+        ApiBaseUrl = src.ApiBaseUrl,
         ProxyUrl = src.ProxyUrl,
         TranslateMode = src.TranslateMode,
         TranscribeModel = src.TranscribeModel,
@@ -115,7 +116,8 @@ public sealed class GeminiLiveClient : IDisposable
         }
 
         string apiKey = Uri.EscapeDataString(cfg.ApiKey.Trim());
-        var uri = new Uri($"wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key={apiKey}");
+        string wsOrigin = BuildWsOrigin(cfg.ApiBaseUrl);
+        var uri = new Uri($"{wsOrigin}/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent?key={apiKey}");
 
         using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         connectCts.CancelAfter(TimeSpan.FromSeconds(15));
@@ -203,6 +205,22 @@ public sealed class GeminiLiveClient : IDisposable
         var payload = JsonSerializer.Serialize(new Dictionary<string, object> { ["setup"] = setupObj });
         await SendTextRawAsync(ws, payload, ct);
         return ws;
+    }
+
+    private static string BuildWsOrigin(string? apiBaseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(apiBaseUrl))
+            return "wss://generativelanguage.googleapis.com";
+
+        string raw = apiBaseUrl.Trim().TrimEnd('/');
+        if (!raw.Contains("://", StringComparison.Ordinal))
+            raw = "https://" + raw;
+
+        if (raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return "wss://" + raw["https://".Length..];
+        if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+            return "ws://" + raw["http://".Length..];
+        return raw;
     }
 
     private static string MapSpeechLanguageCode(string targetLang) => targetLang switch
