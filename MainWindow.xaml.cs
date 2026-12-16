@@ -24,6 +24,8 @@ public partial class MainWindow : Window
 
     private readonly StringBuilder _currentInput = new();
     private readonly StringBuilder _currentOutput = new();
+    private int _scrollLinesBack;
+    private int _maxScrollLinesBack;
     private bool _turnEnded = true;
     private bool _isRunning;
     private bool _isHoverUiVisible;
@@ -116,8 +118,8 @@ public partial class MainWindow : Window
                     if (_currentInput.Length > 0 && !char.IsWhiteSpace(_currentInput[^1]) && !char.IsWhiteSpace(cleaned[0]))
                         _currentInput.Append(' ');
                     _currentInput.Append(cleaned);
-                    if (_currentInput.Length > 1200)
-                        _currentInput.Remove(0, _currentInput.Length - 800);
+                    if (_currentInput.Length > 6000)
+                        _currentInput.Remove(0, _currentInput.Length - 4000);
                     RenderOriginalSubtitle();
 
                     // Enqueue accurate mixed-language segment to fast LLM text translator
@@ -130,8 +132,8 @@ public partial class MainWindow : Window
                 _turnEnded = false;
                 _currentInput.Append(cleaned);
 
-                if (_currentInput.Length > 1200)
-                    _currentInput.Remove(0, _currentInput.Length - 800);
+                if (_currentInput.Length > 6000)
+                    _currentInput.Remove(0, _currentInput.Length - 4000);
 
                 RenderOriginalSubtitle();
             });
@@ -146,8 +148,8 @@ public partial class MainWindow : Window
                     _currentOutput.Append(' ');
                 _currentOutput.Append(translated);
 
-                if (_currentOutput.Length > 1000)
-                    _currentOutput.Remove(0, _currentOutput.Length - 600);
+                if (_currentOutput.Length > 6000)
+                    _currentOutput.Remove(0, _currentOutput.Length - 4000);
 
                 RenderTranslatedSubtitle();
             });
@@ -169,8 +171,8 @@ public partial class MainWindow : Window
                 _turnEnded = false;
                 _currentOutput.Append(cleaned);
 
-                if (_currentOutput.Length > 1000)
-                    _currentOutput.Remove(0, _currentOutput.Length - 600);
+                if (_currentOutput.Length > 6000)
+                    _currentOutput.Remove(0, _currentOutput.Length - 4000);
 
                 RenderTranslatedSubtitle();
             });
@@ -207,23 +209,31 @@ public partial class MainWindow : Window
             return;
         }
         double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
-        OriginalText.Text = FormatTailWholeLines(raw, OriginalText, availW, maxLines: 1);
+        OriginalText.Text = FormatWindowWholeLines(raw, OriginalText, availW, maxLines: 1, scrollLinesBack: 0, out _);
     }
 
     private void RenderTranslatedSubtitle()
     {
         string raw = _currentOutput.ToString().Trim();
-        if (string.IsNullOrEmpty(raw)) return;
+        if (string.IsNullOrEmpty(raw))
+        {
+            _scrollLinesBack = 0;
+            _maxScrollLinesBack = 0;
+            return;
+        }
 
         double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
         double origH = _config.ShowOriginal ? OriginalText.LineHeight + 8 : 0;
         double availH = Math.Max(TranslatedText.LineHeight, SubtitleArea.ActualHeight - origH - 6);
         int maxLines = Math.Max(1, (int)Math.Floor(availH / TranslatedText.LineHeight));
 
-        TranslatedText.Text = FormatTailWholeLines(raw, TranslatedText, availW, maxLines);
+        TranslatedText.Text = FormatWindowWholeLines(raw, TranslatedText, availW, maxLines, _scrollLinesBack, out int maxBack);
+        _maxScrollLinesBack = maxBack;
+        if (_scrollLinesBack > _maxScrollLinesBack)
+            _scrollLinesBack = _maxScrollLinesBack;
     }
 
-    private string FormatTailWholeLines(string text, TextBlock tb, double maxWidth, int maxLines)
+    private string FormatWindowWholeLines(string text, TextBlock tb, double maxWidth, int maxLines, int scrollLinesBack, out int maxBack)
     {
         text = text.Replace("\r", " ").Replace("\n", " ");
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
@@ -247,7 +257,6 @@ public partial class MainWindow : Window
             while (start < len && text[start] == ' ') start++;
             if (start >= len) break;
 
-            // Binary search longest prefix from start that fits maxWidth
             int lo = 1, hi = len - start, best = 1;
             while (lo <= hi)
             {
@@ -264,7 +273,6 @@ public partial class MainWindow : Window
             }
 
             int end = start + best;
-            // Avoid splitting ASCII or Korean space-delimited words mid-word when wrapping
             if (end < len && IsWordJoinChar(text[end - 1]) && IsWordJoinChar(text[end]))
             {
                 int spaceIdx = text.LastIndexOf(' ', end - 1, best);
@@ -276,10 +284,13 @@ public partial class MainWindow : Window
             start = end;
         }
 
+        maxBack = Math.Max(0, lines.Count - maxLines);
         if (lines.Count <= maxLines)
             return string.Join("\n", lines);
 
-        return string.Join("\n", lines.GetRange(lines.Count - maxLines, maxLines));
+        int back = Math.Clamp(scrollLinesBack, 0, maxBack);
+        int sliceStart = lines.Count - maxLines - back;
+        return string.Join("\n", lines.GetRange(sliceStart, maxLines));
     }
 
     private static bool IsWordJoinChar(char c) =>
@@ -411,6 +422,8 @@ public partial class MainWindow : Window
         TranslatedText.Text = "";
         _currentInput.Clear();
         _currentOutput.Clear();
+        _scrollLinesBack = 0;
+        _maxScrollLinesBack = 0;
         _turnEnded = true;
 
         _audio.Start(includeMic: _config.AudioSource == "both");
@@ -547,6 +560,26 @@ public partial class MainWindow : Window
     {
         if (!LangPopup.IsOpen)
             _hideTimer.Start();
+    }
+
+    private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_maxScrollLinesBack <= 0) return;
+
+        if (e.Delta > 0)
+            _scrollLinesBack = Math.Min(_maxScrollLinesBack, _scrollLinesBack + 1);
+        else if (e.Delta < 0)
+            _scrollLinesBack = Math.Max(0, _scrollLinesBack - 1);
+
+        RenderTranslatedSubtitle();
+
+        string modeLabel = _config.TranslateMode == "dual" ? "混说" : "同传";
+        if (_scrollLinesBack > 0)
+            StatusText.Text = $"回看历史 (-{_scrollLinesBack}行) · 向下滚回实时";
+        else if (_isRunning)
+            StatusText.Text = $"{modeLabel} · {_config.TargetLanguage}";
+
+        e.Handled = true;
     }
 
     private void Window_Closing(object? sender, System.ComponentModel.CancelEventArgs e)

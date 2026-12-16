@@ -12,6 +12,7 @@
         ResizeMode="CanResize"
         MouseEnter="Window_MouseEnter"
         MouseLeave="Window_MouseLeave"
+        PreviewMouseWheel="Window_PreviewMouseWheel"
         Closing="Window_Closing">
 
     <WindowChrome.WindowChrome>
