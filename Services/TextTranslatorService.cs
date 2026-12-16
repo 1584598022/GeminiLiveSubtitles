@@ -92,7 +92,7 @@ public sealed class TextTranslatorService : IDisposable
                 if (!string.IsNullOrWhiteSpace(fullTranslated) && !ct.IsCancellationRequested)
                 {
                     _recentContext.Enqueue((src, fullTranslated));
-                    while (_recentContext.Count > 2)
+                    while (_recentContext.Count > 1)
                         _recentContext.Dequeue();
                 }
             }

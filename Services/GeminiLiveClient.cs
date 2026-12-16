@@ -276,7 +276,11 @@ public sealed class GeminiLiveClient : IDisposable
                 },
                 ["contextWindowCompression"] = new Dictionary<string, object>
                 {
-                    ["slidingWindow"] = new Dictionary<string, object>()
+                    ["triggerTokens"] = "4096",
+                    ["slidingWindow"] = new Dictionary<string, object>
+                    {
+                        ["targetTokens"] = "1536"
+                    }
                 },
                 ["sessionResumption"] = !string.IsNullOrWhiteSpace(_resumptionHandle)
                     ? new Dictionary<string, object> { ["handle"] = _resumptionHandle }
@@ -309,7 +313,11 @@ public sealed class GeminiLiveClient : IDisposable
                 ["outputAudioTranscription"] = new Dictionary<string, object>(),
                 ["contextWindowCompression"] = new Dictionary<string, object>
                 {
-                    ["slidingWindow"] = new Dictionary<string, object>()
+                    ["triggerTokens"] = "4096",
+                    ["slidingWindow"] = new Dictionary<string, object>
+                    {
+                        ["targetTokens"] = "1536"
+                    }
                 },
                 ["sessionResumption"] = !string.IsNullOrWhiteSpace(_resumptionHandle)
                     ? new Dictionary<string, object> { ["handle"] = _resumptionHandle }

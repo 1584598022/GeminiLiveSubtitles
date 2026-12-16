@@ -13,8 +13,9 @@ public sealed class AudioCaptureService : IDisposable
 {
     private const int TargetSampleRate = 16000;
     private const int ChunkSamples = 800; // 50ms at 16kHz for lower local capture latency
-    private const double SilenceRmsThreshold = 0.0006;
-    private const int SilenceTailChunks = 50; // 2.5s of trailing silence (50 * 50ms)
+    private const double SystemSilenceRmsThreshold = 0.0010; // Digital loopback is exact 0 when silent
+    private const double MicSilenceRmsThreshold = 0.0030; // Filters room/fan/mic static hiss to save tokens
+    private const int SilenceTailChunks = 24; // 1.2s of trailing silence (24 * 50ms)
     private const int PreRollChunks = 2; // 100ms pre-roll so soft initial consonants are never clipped
 
     private WasapiLoopbackCapture? _loopback;
@@ -25,6 +26,7 @@ public sealed class AudioCaptureService : IDisposable
     private readonly Queue<byte[]> _preRoll = new(PreRollChunks + 1);
     private readonly object _lock = new();
     private int _silentChunksCount = SilenceTailChunks + 1;
+    private double _activeSilenceThreshold = SystemSilenceRmsThreshold;
     private bool _running;
 
     public event Action<byte[], double>? PcmChunkReady;
@@ -88,6 +90,7 @@ public sealed class AudioCaptureService : IDisposable
 
         bool useSys = audioSource is "system" or "both";
         bool useMic = audioSource is "mic" or "both";
+        _activeSilenceThreshold = useMic ? MicSilenceRmsThreshold : SystemSilenceRmsThreshold;
         bool micActive = false;
 
         if (useMic)
@@ -312,7 +315,7 @@ public sealed class AudioCaptureService : IDisposable
         double rms = Math.Sqrt(sumSq / samples.Length);
         AudioLevelChanged?.Invoke(rms);
 
-        if (rms >= SilenceRmsThreshold)
+        if (rms >= _activeSilenceThreshold)
         {
             if (_silentChunksCount > SilenceTailChunks && _preRoll.Count > 0)
             {
