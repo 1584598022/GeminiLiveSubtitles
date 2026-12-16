@@ -20,11 +20,14 @@ public sealed class GeminiLiveClient : IDisposable
 
     private static readonly byte[] AudioJsonPrefix = "{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=16000\",\"data\":\""u8.ToArray();
     private static readonly byte[] AudioJsonSuffix = "\"}}}"u8.ToArray();
+    private static readonly byte[] AudioStreamEndJson = "{\"realtimeInput\":{\"audioStreamEnd\":true}}"u8.ToArray();
+
+    private readonly record struct AudioPacket(byte[] Pcm, double Rms);
 
     private ClientWebSocket? _activeWs;
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
-    private Channel<byte[]>? _audioSendQueue;
+    private Channel<AudioPacket>? _audioSendQueue;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private AppConfig _config = new();
     private string? _resumptionHandle;
@@ -51,7 +54,7 @@ public sealed class GeminiLiveClient : IDisposable
         var token = _cts.Token;
 
         // Bounded drop-oldest queue (~1.2s max) so network jitter never builds lag or piles up tasks
-        _audioSendQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(12)
+        _audioSendQueue = Channel.CreateBounded<AudioPacket>(new BoundedChannelOptions(12)
         {
             FullMode = BoundedChannelFullMode.DropOldest,
             SingleReader = true,
@@ -76,8 +79,9 @@ public sealed class GeminiLiveClient : IDisposable
 
     private bool IsCurrentGen(long gen) => Interlocked.Read(ref _sessionGen) == gen;
 
-    private async Task RunConnectionLoopAsync(long gen, AppConfig cfg, ChannelReader<byte[]> audioReader, CancellationToken ct)
+    private async Task RunConnectionLoopAsync(long gen, AppConfig cfg, ChannelReader<AudioPacket> audioReader, CancellationToken ct)
     {
+        bool isDualMode = string.Equals(cfg.TranslateMode, "dual", StringComparison.OrdinalIgnoreCase);
         while (IsCurrentGen(gen) && !ct.IsCancellationRequested)
         {
             ClientWebSocket? ws = null;
@@ -87,7 +91,7 @@ public sealed class GeminiLiveClient : IDisposable
             {
                 ws = await ConnectOnceAsync(gen, cfg, connCts.Token);
                 _reconnectAttempts = 0;
-                senderTask = Task.Run(() => AudioSendLoopAsync(gen, ws, audioReader, connCts.Token), connCts.Token);
+                senderTask = Task.Run(() => AudioSendLoopAsync(gen, isDualMode, ws, audioReader, connCts.Token), connCts.Token);
                 await ReceiveLoopAsync(gen, cfg, ws, connCts.Token);
             }
             catch (OperationCanceledException)
@@ -128,17 +132,20 @@ public sealed class GeminiLiveClient : IDisposable
         }
     }
 
-    private async Task AudioSendLoopAsync(long gen, ClientWebSocket ws, ChannelReader<byte[]> reader, CancellationToken ct)
+    private async Task AudioSendLoopAsync(long gen, bool isDualMode, ClientWebSocket ws, ChannelReader<AudioPacket> reader, CancellationToken ct)
     {
         // Reusable UTF-8 send buffer for PCM -> Base64 JSON without string allocation
         byte[] sendBuf = ArrayPool<byte>.Shared.Rent(8192);
+        int activeChunksSinceFlush = 0;
+        double speechRmsEma = 0.015;
         try
         {
-            await foreach (var pcm in reader.ReadAllAsync(ct))
+            await foreach (var pkt in reader.ReadAllAsync(ct))
             {
                 if (!IsCurrentGen(gen) || ws.State != WebSocketState.Open) break;
                 if (!_isSetupComplete) continue;
 
+                byte[] pcm = pkt.Pcm;
                 int maxB64 = ((pcm.Length + 2) / 3) * 4;
                 int needed = AudioJsonPrefix.Length + maxB64 + AudioJsonSuffix.Length;
                 if (sendBuf.Length < needed)
@@ -153,11 +160,47 @@ public sealed class GeminiLiveClient : IDisposable
                 Buffer.BlockCopy(AudioJsonSuffix, 0, sendBuf, AudioJsonPrefix.Length + b64Written, AudioJsonSuffix.Length);
                 int totalLen = AudioJsonPrefix.Length + b64Written + AudioJsonSuffix.Length;
 
+                // In dual mode (gemini-transcribe-live-1), utterance-only VAD waits until long silence.
+                // Flushing with audioStreamEnd at natural energy dips (~0.9-1.4s) yields continuous 1s streaming without barge-in drops.
+                bool shouldFlushDual = false;
+                if (isDualMode)
+                {
+                    double rms = pkt.Rms;
+                    if (rms >= 0.0012)
+                    {
+                        activeChunksSinceFlush++;
+                        speechRmsEma = speechRmsEma * 0.75 + rms * 0.25;
+
+                        if (activeChunksSinceFlush >= 14)
+                        {
+                            // Hard 1.4s cap during rapid nonstop speech
+                            shouldFlushDual = true;
+                        }
+                        else if (activeChunksSinceFlush >= 9 && rms < speechRmsEma * 0.45)
+                        {
+                            // Brief micro-pause / word boundary after >=0.9s of speech
+                            shouldFlushDual = true;
+                        }
+                    }
+                    else if (activeChunksSinceFlush >= 3)
+                    {
+                        // Speaker paused after >=0.3s of speech: flush immediately
+                        shouldFlushDual = true;
+                    }
+                }
+
                 await _sendLock.WaitAsync(ct);
                 try
                 {
                     if (ws.State == WebSocketState.Open)
+                    {
                         await ws.SendAsync(sendBuf.AsMemory(0, totalLen), WebSocketMessageType.Text, true, ct);
+                        if (shouldFlushDual)
+                        {
+                            await ws.SendAsync(AudioStreamEndJson, WebSocketMessageType.Text, true, ct);
+                            activeChunksSinceFlush = 0;
+                        }
+                    }
                 }
                 finally
                 {
@@ -424,10 +467,10 @@ public sealed class GeminiLiveClient : IDisposable
         catch { }
     }
 
-    public void EnqueueAudioPcm16k(byte[] pcmBytes)
+    public void EnqueueAudioPcm16k(byte[] pcmBytes, double rms = 0.02)
     {
         if (!_isSetupComplete) return;
-        _audioSendQueue?.Writer.TryWrite(pcmBytes);
+        _audioSendQueue?.Writer.TryWrite(new AudioPacket(pcmBytes, rms));
     }
 
     public Task StopAsync() => StopAsync(emitStopped: true);

@@ -92,9 +92,9 @@ public partial class MainWindow : Window
 
     private void WireEvents()
     {
-        _audio.PcmChunkReady += pcm =>
+        _audio.PcmChunkReady += (pcm, rms) =>
         {
-            _gemini.EnqueueAudioPcm16k(pcm);
+            _gemini.EnqueueAudioPcm16k(pcm, rms);
         };
 
         _audio.ErrorOccurred += msg =>
@@ -129,14 +129,14 @@ public partial class MainWindow : Window
 
                 if (_config.TranslateMode == "dual")
                 {
-                    if (_currentInput.Length > 0 && !char.IsWhiteSpace(_currentInput[^1]) && !char.IsWhiteSpace(cleaned[0]))
+                    if (_currentInput.Length > 0 && NeedsSpaceBetween(_currentInput[^1], cleaned[0]))
                         _currentInput.Append(' ');
                     _currentInput.Append(cleaned);
                     if (_currentInput.Length > 6000)
                         _currentInput.Remove(0, _currentInput.Length - 4000);
                     RenderOriginalSubtitle();
 
-                    // Enqueue accurate mixed-language segment to fast LLM text translator
+                    // Enqueue accurate mixed-language segment to streaming LLM text translator
                     _textTranslator.Enqueue(cleaned);
                     return;
                 }
@@ -153,14 +153,14 @@ public partial class MainWindow : Window
             });
         };
 
-        _textTranslator.TranslationReady += translated =>
+        _textTranslator.TranslationDelta += (delta, isNewSegment) =>
         {
             Dispatcher.BeginInvoke(() =>
             {
-                if (_config.TranslateMode != "dual" || !_isRunning) return;
-                if (_currentOutput.Length > 0 && !char.IsWhiteSpace(_currentOutput[^1]) && !char.IsWhiteSpace(translated[0]))
+                if (_config.TranslateMode != "dual" || !_isRunning || string.IsNullOrEmpty(delta)) return;
+                if (isNewSegment && _currentOutput.Length > 0 && NeedsSpaceBetween(_currentOutput[^1], delta[0]))
                     _currentOutput.Append(' ');
-                _currentOutput.Append(translated);
+                _currentOutput.Append(delta);
 
                 if (_currentOutput.Length > 6000)
                     _currentOutput.Remove(0, _currentOutput.Length - 4000);
@@ -205,6 +205,16 @@ public partial class MainWindow : Window
     {
         if (string.IsNullOrEmpty(text)) return string.Empty;
         return Regex.Replace(text, @"\[[a-zA-Z0-9_\-]+>", "");
+    }
+
+    private static bool IsCjkChar(char c) =>
+        (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3040 && c <= 0x30FF) || (c >= 0x3000 && c <= 0x303F) || (c >= 0xFF00 && c <= 0xFFEF);
+
+    private static bool NeedsSpaceBetween(char prev, char next)
+    {
+        if (char.IsWhiteSpace(prev) || char.IsWhiteSpace(next)) return false;
+        if (IsCjkChar(prev) && IsCjkChar(next)) return false;
+        return true;
     }
 
     private void RefreshDisplayedSubtitles()

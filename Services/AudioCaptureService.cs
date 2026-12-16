@@ -25,7 +25,7 @@ public sealed class AudioCaptureService : IDisposable
     private int _silentChunksCount = SilenceTailChunks + 1;
     private bool _running;
 
-    public event Action<byte[]>? PcmChunkReady;
+    public event Action<byte[], double>? PcmChunkReady;
     public event Action<double>? AudioLevelChanged;
     public event Action<string>? ErrorOccurred;
 
@@ -323,7 +323,7 @@ public sealed class AudioCaptureService : IDisposable
 
         var bytes = new byte[samples.Length * 2];
         Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
-        PcmChunkReady?.Invoke(bytes);
+        PcmChunkReady?.Invoke(bytes, rms);
     }
 
     private static short FloatToInt16(float sample)

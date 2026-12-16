@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -16,7 +17,11 @@ public sealed class TextTranslatorService : IDisposable
     private AppConfig _config = new();
     private readonly Queue<(string Src, string Dst)> _recentContext = new();
 
-    public event Action<string>? TranslationReady;
+    /// <summary>
+    /// Fires incrementally as tokens stream from SSE.
+    /// Second arg is true on the first token of a newly translated segment.
+    /// </summary>
+    public event Action<string, bool>? TranslationDelta;
     public event Action<string>? ErrorOccurred;
 
     public void Start(AppConfig config)
@@ -45,7 +50,7 @@ public sealed class TextTranslatorService : IDisposable
 
         _http = new HttpClient(handler)
         {
-            Timeout = TimeSpan.FromSeconds(10),
+            Timeout = TimeSpan.FromSeconds(12),
             DefaultRequestVersion = HttpVersion.Version20,
             DefaultVersionPolicy = HttpVersionPolicy.RequestVersionOrLower
         };
@@ -70,7 +75,7 @@ public sealed class TextTranslatorService : IDisposable
         {
             await foreach (var first in _queue.Reader.ReadAllAsync(ct))
             {
-                // Coalesce any segments that arrived while the previous HTTP request was in flight
+                // Coalesce any segments that arrived while the previous HTTP stream was in flight
                 string src = first;
                 if (_queue.Reader.TryPeek(out _))
                 {
@@ -83,36 +88,30 @@ public sealed class TextTranslatorService : IDisposable
                     src = sb.ToString();
                 }
 
-                string? translated = await TranslateOnceAsync(src, ct);
-                if (!string.IsNullOrWhiteSpace(translated) && !ct.IsCancellationRequested)
+                string? fullTranslated = await TranslateStreamingOnceAsync(src, ct);
+                if (!string.IsNullOrWhiteSpace(fullTranslated) && !ct.IsCancellationRequested)
                 {
-                    _recentContext.Enqueue((src, translated));
-                    while (_recentContext.Count > 2)
+                    _recentContext.Enqueue((src, fullTranslated));
+                    while (_recentContext.Count > 1)
                         _recentContext.Dequeue();
-
-                    TranslationReady?.Invoke(translated);
                 }
             }
         }
         catch (OperationCanceledException) { }
     }
 
-    private async Task<string?> TranslateOnceAsync(string text, CancellationToken ct)
+    private async Task<string?> TranslateStreamingOnceAsync(string text, CancellationToken ct)
     {
         if (_http == null || string.IsNullOrWhiteSpace(_config.ApiKey)) return null;
 
         string targetLang = string.IsNullOrWhiteSpace(_config.TargetLanguage) ? "简体中文" : _config.TargetLanguage;
         string model = string.IsNullOrWhiteSpace(_config.TextTranslateModel) ? "gemini-2.5-flash-lite" : _config.TextTranslateModel.Trim();
 
+        // Compact prompt (~35 tokens) minimizes TTFT while preserving mixed-language accuracy
         string systemPrompt =
-            $"You are a real-time subtitle translator. The input may contain mixed languages (code-switching across Chinese, English, Japanese, Korean, etc.).\n" +
-            $"Translate the ENTIRE meaning accurately and naturally into {targetLang}.\n" +
-            $"Rules:\n" +
-            $"1. Output ONLY the {targetLang} subtitle text in one line, no explanations, no quotes, no extra commentary.\n" +
-            $"2. Never switch to another language. Even if parts of the input are already in {targetLang}, weave everything into natural {targetLang}.\n" +
-            $"3. Do not answer questions; only translate.";
+            $"Live subtitle translator for mixed-language speech. Translate ONLY the latest user fragment naturally into {targetLang}. Output ONLY {targetLang} text, single line, no notes.";
 
-        var messages = new List<object>
+        var messages = new List<object>(4)
         {
             new { role = "system", content = systemPrompt }
         };
@@ -129,9 +128,9 @@ public sealed class TextTranslatorService : IDisposable
         {
             model,
             messages,
-            temperature = 0.2,
-            max_tokens = 180,
-            stream = false
+            temperature = 0.1,
+            max_tokens = 120,
+            stream = true
         });
 
         try
@@ -142,23 +141,65 @@ public sealed class TextTranslatorService : IDisposable
             if (!httpOrigin.Contains("://", StringComparison.Ordinal))
                 httpOrigin = "https://" + httpOrigin;
 
-            using var content = new StringContent(reqBody, Encoding.UTF8, "application/json");
-            using var resp = await _http.PostAsync($"{httpOrigin}/v1beta/openai/chat/completions", content, ct);
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{httpOrigin}/v1beta/openai/chat/completions")
+            {
+                Content = new StringContent(reqBody, Encoding.UTF8, "application/json")
+            };
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!resp.IsSuccessStatusCode)
             {
                 ErrorOccurred?.Invoke($"翻译请求失败: HTTP {(int)resp.StatusCode}");
                 return null;
             }
 
-            await using var respStream = await resp.Content.ReadAsStreamAsync(ct);
-            using var doc = await JsonDocument.ParseAsync(respStream, cancellationToken: ct);
-            if (doc.RootElement.TryGetProperty("choices", out var choices) &&
-                choices.GetArrayLength() > 0 &&
-                choices[0].TryGetProperty("message", out var msg) &&
-                msg.TryGetProperty("content", out var contentProp))
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+
+            var fullBuilder = new StringBuilder();
+            bool isFirstToken = true;
+
+            while (!ct.IsCancellationRequested)
             {
-                return contentProp.GetString()?.Trim();
+                string? line = await reader.ReadLineAsync(ct);
+                if (line == null) break;
+                if (line.Length == 0 || !line.StartsWith("data:", StringComparison.Ordinal)) continue;
+
+                string payload = line.Substring(5).Trim();
+                if (payload.Length == 0 || payload == "[DONE]") break;
+
+                try
+                {
+                    using var doc = JsonDocument.Parse(payload);
+                    if (doc.RootElement.TryGetProperty("choices", out var choices) && choices.GetArrayLength() > 0)
+                    {
+                        var choice = choices[0];
+                        string? piece = null;
+                        if (choice.TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var dc))
+                            piece = dc.GetString();
+                        else if (choice.TryGetProperty("message", out var msg) && msg.TryGetProperty("content", out var mc))
+                            piece = mc.GetString();
+
+                        if (!string.IsNullOrEmpty(piece))
+                        {
+                            string cleaned = piece.Replace("\r", "").Replace("\n", " ");
+                            if (isFirstToken)
+                                cleaned = cleaned.TrimStart();
+
+                            if (cleaned.Length > 0)
+                            {
+                                fullBuilder.Append(cleaned);
+                                TranslationDelta?.Invoke(cleaned, isFirstToken);
+                                isFirstToken = false;
+                            }
+                        }
+                    }
+                }
+                catch { }
             }
+
+            return fullBuilder.ToString().Trim();
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
