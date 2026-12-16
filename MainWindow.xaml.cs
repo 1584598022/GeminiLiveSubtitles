@@ -66,6 +66,7 @@ public partial class MainWindow : Window
             }
             else
             {
+                StartStopBtn.Content = "开始";
                 SetChromeVisible(true);
                 TranslatedText.Text = "鼠标悬停点「设置」填入 Gemini API Key";
             }
@@ -367,6 +368,7 @@ public partial class MainWindow : Window
         _isRunning = true;
         StartStopBtn.Content = "暂停";
         OriginalText.Text = "";
+        TranslatedText.Text = "";
         _currentInput.Clear();
         _currentOutput.Clear();
         _turnEnded = true;
@@ -455,14 +457,19 @@ public partial class MainWindow : Window
 
     private async void SettingsBtn_Click(object sender, RoutedEventArgs e)
     {
+        string previousKey = _config.ApiKey;
         var win = new SettingsWindow(_config) { Owner = this };
         if (win.ShowDialog() == true)
         {
             _config.Save();
             ApplyVisualConfig();
             ApplyCaptureProtection();
-            if (_isRunning)
+            if (_isRunning || (!string.IsNullOrWhiteSpace(_config.ApiKey) && _config.ApiKey != previousKey))
+            {
                 await StartTranslationAsync();
+                if (!IsMouseOver && !LangPopup.IsOpen)
+                    _hideTimer.Start();
+            }
         }
     }
 
