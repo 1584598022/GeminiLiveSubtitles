@@ -24,6 +24,8 @@ public partial class MainWindow : Window
 
     private readonly StringBuilder _currentInput = new();
     private readonly StringBuilder _currentOutput = new();
+    private int _origScrollLinesBack;
+    private int _maxOrigScrollLinesBack;
     private int _scrollLinesBack;
     private int _maxScrollLinesBack;
     private bool _turnEnded = true;
@@ -206,10 +208,15 @@ public partial class MainWindow : Window
         if (string.IsNullOrEmpty(raw))
         {
             OriginalText.Text = "";
+            _origScrollLinesBack = 0;
+            _maxOrigScrollLinesBack = 0;
             return;
         }
         double availW = Math.Max(200, SubtitleArea.ActualWidth - 16);
-        OriginalText.Text = FormatWindowWholeLines(raw, OriginalText, availW, maxLines: 1, scrollLinesBack: 0, out _);
+        OriginalText.Text = FormatWindowWholeLines(raw, OriginalText, availW, maxLines: 1, _origScrollLinesBack, out int maxBack);
+        _maxOrigScrollLinesBack = maxBack;
+        if (_origScrollLinesBack > _maxOrigScrollLinesBack)
+            _origScrollLinesBack = _maxOrigScrollLinesBack;
     }
 
     private void RenderTranslatedSubtitle()
@@ -422,6 +429,8 @@ public partial class MainWindow : Window
         TranslatedText.Text = "";
         _currentInput.Clear();
         _currentOutput.Clear();
+        _origScrollLinesBack = 0;
+        _maxOrigScrollLinesBack = 0;
         _scrollLinesBack = 0;
         _maxScrollLinesBack = 0;
         _turnEnded = true;
@@ -564,6 +573,30 @@ public partial class MainWindow : Window
 
     private void Window_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
+        string modeLabel = _config.TranslateMode == "dual" ? "混说" : "同传";
+
+        if (_config.ShowOriginal && OriginalText.IsMouseOver)
+        {
+            if (_maxOrigScrollLinesBack <= 0) return;
+
+            if (e.Delta > 0)
+                _origScrollLinesBack = Math.Min(_maxOrigScrollLinesBack, _origScrollLinesBack + 1);
+            else if (e.Delta < 0)
+                _origScrollLinesBack = Math.Max(0, _origScrollLinesBack - 1);
+
+            RenderOriginalSubtitle();
+
+            if (_origScrollLinesBack > 0)
+                StatusText.Text = $"回看原文 (-{_origScrollLinesBack}行) · 向下滚回实时";
+            else if (_scrollLinesBack > 0)
+                StatusText.Text = $"回看译文 (-{_scrollLinesBack}行) · 向下滚回实时";
+            else if (_isRunning)
+                StatusText.Text = $"{modeLabel} · {_config.TargetLanguage}";
+
+            e.Handled = true;
+            return;
+        }
+
         if (_maxScrollLinesBack <= 0) return;
 
         if (e.Delta > 0)
@@ -573,9 +606,10 @@ public partial class MainWindow : Window
 
         RenderTranslatedSubtitle();
 
-        string modeLabel = _config.TranslateMode == "dual" ? "混说" : "同传";
         if (_scrollLinesBack > 0)
-            StatusText.Text = $"回看历史 (-{_scrollLinesBack}行) · 向下滚回实时";
+            StatusText.Text = $"回看译文 (-{_scrollLinesBack}行) · 向下滚回实时";
+        else if (_origScrollLinesBack > 0)
+            StatusText.Text = $"回看原文 (-{_origScrollLinesBack}行) · 向下滚回实时";
         else if (_isRunning)
             StatusText.Text = $"{modeLabel} · {_config.TargetLanguage}";
 
